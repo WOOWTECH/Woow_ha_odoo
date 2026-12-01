@@ -76,7 +76,10 @@ a sequence, a large object and `pgcrypto`. A missing PG17 `adminpack`
 extension caused a real partial restore failure; PG16 and the dump remained.
 A simulated interruption after the first fsynced rename blocked startup;
 resume, pre-start rollback, a second cutover and PG17 data reads succeeded.
-This did not test a power loss, Supervisor, Odoo or application attachments.
+In another sandbox trial PG17 was started manually while the journal blocked
+normal startup, then written and stopped; the changed control file caused
+rollback to refuse, retaining both clusters. This did not test a power loss,
+Supervisor, Odoo or application attachments.
 
 Isolated amd64 proof (2026-12-01): a real HA Odoo 18 / PG16.15 source with
 32 synthetic contacts and 4 filestore attachments was restored to a dedicated
