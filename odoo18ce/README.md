@@ -1,12 +1,17 @@
 # Woow Odoo 18 — Home Assistant Add-on
 
-Odoo 18 Community Edition + PostgreSQL 16, bundled as a single Home Assistant add-on
+Odoo 18 Community Edition + PostgreSQL 17, bundled as a single Home Assistant add-on
 for SME deployment.
+
+**Unreleased draft:** Existing PostgreSQL 16 data and backups cannot yet be
+upgraded by this image. Startup deliberately stops without changing the
+cluster. Do not deploy this draft to an existing installation; the migration,
+recovery and Supervisor restore acceptance work remains open.
 
 ## Features
 
 - Odoo 18 Community Edition (nightly APT)
-- PostgreSQL 16 (bundled, container-internal)
+- PostgreSQL 17 (bundled, container-internal)
 - CJK fonts + wkhtmltopdf for PDF report generation
 - WOOWTECH custom modules pre-installed
 - Multi-arch: amd64 + aarch64 (Raspberry Pi 5)

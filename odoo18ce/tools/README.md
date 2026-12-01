@@ -1,5 +1,12 @@
 # Experimental PostgreSQL 16 → 17 logical migration
 
+The draft addon starts PG17 only for new or existing PG17 clusters. It fails
+closed on PG16 and known migration remnants; this helper is not wired into
+startup. In particular, it is not a procedure for bypassing that guard.
+An interrupted addon initialization leaves `postgres-init-in-progress`; the
+guard blocks even if `PG_VERSION` and `pg_control` already exist. Preserve
+the directory and investigate rather than removing this marker blindly.
+
 `pg16_to_pg17_logical.py` is a **laboratory migration primitive**, not an
 addon upgrade or production restore procedure. It is not installed in the
 image, run on startup, or connected to the PaaS interface. The migration must
@@ -33,6 +40,43 @@ external dependencies, remove the temporary superuser, switch directories,
 recover after interruption, or start Odoo on PG17. Those are release blockers
 for an automated HA addon upgrade and PaaS portability. Do not use it for a
 customer migration or claim addon backup/restore is implemented.
+
+## Laboratory directory-switch candidate
+
+`pg17_cutover_candidate.py` is a separate, operator-run experiment. It is not
+installed in the addon or invoked at startup. In a sandbox containing a
+cleanly stopped PG16 `postgres` and a cleanly stopped, already migrated and
+independently validated `postgres17-staging`, `begin` requires three explicit
+operator attestations (`--confirm-backup`, `--confirm-data`, and
+`--confirm-isolation`). These flags are assertions, not automatic proof of
+backup integrity, application consistency or exclusive access. This tool
+does not perform the logical migration or validate its result.
+
+`begin` writes and fsyncs a journal before moving PG16 to
+`postgres16-preserved` and PG17 to `postgres`, using no-replace renames and
+fsync after each move. The startup gate blocks while the journal exists.
+After interruption, `resume` completes the moves and `rollback` restores
+PG16 while retaining PG17 in staging. An incomplete or corrupt journal,
+unexpected layout, active PID, unclean shutdown, external WAL/tablespaces,
+or changed cluster identity/control file stops recovery without deletion.
+An incomplete journal created before `state.json` is durable requires manual
+investigation. The guard also blocks the retained staging directory after a
+rollback. `finish` removes the journal only in the switched layout and with
+all three attestations repeated; after that, this tool refuses rollback.
+Once PG17 has accepted writes the retained PG16 directory is stale. A control
+file hash is not proof that application data was unchanged, and the flock
+only coordinates cooperating invocations; all writers and services must stay
+isolated until the operator finishes. Neither the journal nor a second
+directory is a backup. The journal and rename durability depend on filesystem
+and storage honoring fsync. Do not use this experiment on customer data.
+
+Sandbox evidence (2026-12-01): PG16.16 and PG17.12 were run in an isolated
+amd64 Kubernetes pod with synthetic data. Logical restore preserved 100 rows,
+a sequence, a large object and `pgcrypto`. A missing PG17 `adminpack`
+extension caused a real partial restore failure; PG16 and the dump remained.
+A simulated interruption after the first fsynced rename blocked startup;
+resume, pre-start rollback, a second cutover and PG17 data reads succeeded.
+This did not test a power loss, Supervisor, Odoo or application attachments.
 
 Isolated amd64 proof (2026-12-01): a real HA Odoo 18 / PG16.15 source with
 32 synthetic contacts and 4 filestore attachments was restored to a dedicated
