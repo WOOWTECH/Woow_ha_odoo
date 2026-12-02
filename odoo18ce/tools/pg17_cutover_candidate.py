@@ -182,6 +182,15 @@ def remove_marker(marker):
     sync_dir(marker.parent)
 
 
+def require_barrier(data):
+    if not real_dir(data / 'postgres-upgrade-hold'):
+        raise Refused('a real, persistent upgrade hold is required')
+    if present(data / 'postgres-lab-writer-active'):
+        raise Refused('laboratory writer state is active or unresolved')
+    if present(data / 'postgres-init-in-progress'):
+        raise Refused('interrupted initialization requires manual investigation')
+
+
 def run(args):
     data = Path(args.data_dir)
     if not real_dir(data):
@@ -192,8 +201,7 @@ def run(args):
     fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if present(data / 'postgres-init-in-progress'):
-            raise Refused('interrupted initialization requires manual investigation')
+        require_barrier(data)
         if args.action == 'begin':
             if not (args.confirm_backup and args.confirm_data and args.confirm_isolation):
                 raise Refused('begin requires all three explicit confirmations')
@@ -203,6 +211,7 @@ def run(args):
                      'target': fingerprint(staging, 17, bins[17])}
             if state['source']['system_id'] == state['target']['system_id']:
                 raise Refused('source and target identity unexpectedly match')
+            require_barrier(data)
             os.mkdir(marker, 0o700)
             sync_dir(data)
             journal = os.open(marker / 'state.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -217,9 +226,11 @@ def run(args):
         phase = identify(data, state, bins)
         if args.action in ('begin', 'resume'):
             if phase == 'initial':
+                require_barrier(data)
                 no_replace_rename(active, old)
                 phase = identify(data, state, bins)
             if phase == 'between':
+                require_barrier(data)
                 no_replace_rename(staging, active)
                 phase = identify(data, state, bins)
             if phase != 'switched':
@@ -227,18 +238,22 @@ def run(args):
             print('PG17 is staged at postgres; journal still blocks startup. Validate before finish, or rollback.')
         elif args.action == 'rollback':
             if phase == 'switched':
+                require_barrier(data)
                 no_replace_rename(active, staging)
                 phase = identify(data, state, bins)
             if phase == 'between':
+                require_barrier(data)
                 no_replace_rename(old, active)
                 phase = identify(data, state, bins)
             if phase != 'initial':
                 raise Refused('could not restore the source layout')
+            require_barrier(data)
             remove_marker(marker)
             print('PG16 is restored at postgres; PG17 staging is retained and blocks this draft addon.')
         elif args.action == 'finish':
             if phase != 'switched' or not (args.confirm_backup and args.confirm_data and args.confirm_isolation):
                 raise Refused('finish requires switched layout and all three explicit confirmations')
+            require_barrier(data)
             remove_marker(marker)
             print('Journal removed; PG16 is preserved. Once PG17 accepts writes the old copy is stale.')
     finally:

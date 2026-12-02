@@ -14,16 +14,52 @@ checks again before each round and catch-up. The hold is not a stop command:
 it cannot stop a running PostgreSQL, Odoo, scan, external writer or older
 addon version, and checking a marker is not a lock against concurrent starts.
 Services and external writers must already be stopped and kept isolated.
-Creating or removing the hold is an operator action; this draft never removes
-it automatically. An incomplete migration or init marker remains independently
-blocking. Restore and startup under an older image do not inherit this guard.
+The laboratory coordinator below can create the hold; this draft never
+removes it automatically. An incomplete migration or init marker remains
+independently blocking. Restore and startup under an older image do not
+inherit this guard.
+
+## Laboratory writer and hold coordination
+
+`pg17_lab_quiesce.py` is not installed in the addon and is **not customer
+automation**. `init` creates a new private disposable laboratory directory and
+never adopts an existing directory. `serve` runs one synthetic PG16 as its
+own direct child, listening only on the lab's private Unix socket. The lab
+runner takes an exclusive nonblocking flock on the `data` directory, checks
+the stopped cluster, and fsyncs `postgres-lab-writer-active` before launching
+the child. On SIGINT or SIGTERM it requests fast shutdown from that child and
+waits for it; only a successful exit and clean stopped-cluster inspection
+permit removal of the marker. An exec failure, unclean exit, interruption, or
+crash may leave the marker behind; no command automatically clears it. The
+addon gate, backup CLI, and cutover tool reject an unresolved writer marker.
+
+After the laboratory writer has stopped, `hold` takes the same flock, checks
+for the marker and a clean stopped PG16, then creates and fsyncs the persistent
+upgrade hold. The backup CLI takes that lock and requires the hold, and the
+cutover tool takes that lock and requires both the hold and no writer marker.
+The hold remains after `rollback`, `resume`, and `finish`, including when the
+cutover journal is removed. Thus restarting these cooperating lab processes
+cannot silently release the barrier; stale or incomplete state requires
+manual investigation. The low-level HTTP/stream comparison functions do not
+take this lock and are not part of this coordination protocol.
+
+This is an advisory lock and a laboratory process supervisor, not a way to
+stop Odoo, external connections, other containers, an older addon, or a PG
+process started outside the wrapper. Another process can ignore the lock or
+marker. A check of `postmaster.pid` and `pg_controldata` is not fencing. The
+operator must keep all other writers isolated, and no production startup uses
+this coordinator. The confirmations and hold do not prove backup integrity,
+application consistency, or independent storage. Never apply it to customer
+data. No automatic removal of a stale writer marker or hold is implemented.
 
 ## Laboratory backup inspection
 
 `pg17_backup_preflight.py` is a **lab-only, read-only content comparison**,
 not installed in the image or called during startup. Its CLI requires an
-explicit local archive, source directories, addon and backup slugs, and a
-statement that laboratory writers are stopped. It supports only unencrypted
+explicit local archive, source directories, addon and backup slugs, the
+laboratory hold and a statement that writers are stopped. It holds the data
+directory flock for the comparison and refuses an unresolved writer or
+migration marker. It supports only unencrypted
 Supervisor-style archives. It checks selected addon `/data` and
 `share/odoo_addons` files and mode bits against the source, metadata, missing
 components, duplicate or unsafe paths, gzip integrity and download length.
@@ -121,7 +157,10 @@ preserved for manual investigation.
 An incomplete journal created before `state.json` is durable requires manual
 investigation. The guard also blocks the retained staging directory after a
 rollback. `finish` removes the journal only in the switched layout and with
-all three attestations repeated; after that, this tool refuses rollback.
+all three attestations repeated; after that, this tool refuses rollback. The
+hold must exist for every cutover action and remains after `finish` or
+`rollback`; older laboratory journals without a hold require the operator to
+restore a safe hold and investigate before attempting recovery.
 Once PG17 has accepted writes the retained PG16 directory is stale. A cluster
 tree hash is not proof of a valid or consistent migration, nor does it cover
 Odoo filestore/addons outside the clusters. It cannot exclude a concurrent
@@ -130,6 +169,23 @@ only coordinates cooperating invocations; all writers and services must stay
 isolated until the operator finishes. Neither the journal nor a second
 directory is a backup. The journal and rename durability depend on filesystem
 and storage honoring fsync. Do not use this experiment on customer data.
+
+Real-PG laboratory tests are opt-in via `SYNTHETIC_PG16_BIN`,
+`SYNTHETIC_PG17_BIN`, and `SYNTHETIC_PG17_SHARE`; see
+`tests/test_pg17_lab_real.py`. They create and destroy fresh temporary
+clusters and use synthetic data only. The test's attestations and locally
+generated archive are test inputs, not evidence of a Supervisor backup or
+an independent failure domain. They exercise lock contention, normal stop,
+logical dump/restore, both directory-switch interruptions, supervised-child
+failure and coordinator death. They do not test physical power loss,
+Supervisor lifecycle, Odoo writers, encrypted backups, or a customer restore.
+On 2026-12-02 the five opt-in cases passed locally on synthetic PG16.2 and
+PG17.12, using private Unix sockets and temporary directories. One case also
+compared a locally generated Supervisor-style archive containing real stopped
+PG16 files and a synthetic attachment before the switch. The two interrupted
+switch cases started the retained PG16 in the lab and read the original row
+after rollback. These are process-kill tests, not a simulated storage power
+failure or a Supervisor restore.
 
 Sandbox evidence (2026-12-01): PG16.16 and PG17.12 were run in an isolated
 amd64 Kubernetes pod with synthetic data. Logical restore preserved 100 rows,

@@ -62,7 +62,7 @@ def test_incomplete_cluster_is_not_initialized(tmp_path, missing):
     assert snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize('name', ['postgres-migration', 'postgres17-staging', 'postgres-upgrade-hold'])
+@pytest.mark.parametrize('name', ['postgres-migration', 'postgres17-staging', 'postgres-upgrade-hold', 'postgres-lab-writer-active'])
 @pytest.mark.parametrize('existing', [False, True])
 def test_interrupted_migration_blocks_both_init_and_start(tmp_path, name, existing):
     if existing:
@@ -131,7 +131,7 @@ def test_external_wal_or_linked_pg_version_is_rejected(tmp_path):
     'etc/services.d/odoo/run',
     'etc/services.d/rewrite-scan/run',
 ])
-@pytest.mark.parametrize('interruption', ['partial-init', 'pg16', 'staging', 'journal', 'init-marker', 'hold'])
+@pytest.mark.parametrize('interruption', ['partial-init', 'pg16', 'staging', 'journal', 'init-marker', 'hold', 'writer-marker'])
 def test_interrupted_init_blocks_actual_start_scripts_before_side_effects(tmp_path, service, interruption):
     data = tmp_path / 'data'
     data.mkdir()
@@ -140,9 +140,10 @@ def test_interrupted_init_blocks_actual_start_scripts_before_side_effects(tmp_pa
         (data / 'postgres/important').write_text('do not overwrite')
     else:
         cluster(data, '16' if interruption == 'pg16' else '17')
-        if interruption in ('staging', 'journal', 'init-marker', 'hold'):
+        if interruption in ('staging', 'journal', 'init-marker', 'hold', 'writer-marker'):
             name = {'staging': 'postgres17-staging', 'journal': 'postgres-migration',
-                    'init-marker': 'postgres-init-in-progress', 'hold': 'postgres-upgrade-hold'}[interruption]
+                    'init-marker': 'postgres-init-in-progress', 'hold': 'postgres-upgrade-hold',
+                    'writer-marker': 'postgres-lab-writer-active'}[interruption]
             (data / name).mkdir()
     before = snapshot(data)
     marker = tmp_path / 'executed'

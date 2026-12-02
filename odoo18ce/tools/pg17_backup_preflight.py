@@ -7,6 +7,7 @@ storage fault-domain independence, coordinate writers or restore a backup.
 Never run on customer data; see tools/README.md.
 """
 import argparse
+import fcntl
 import gzip
 import hashlib
 import json
@@ -270,6 +271,17 @@ def preflight(api, token, data_dir, share_dir):
     return result
 
 
+def inspection_barrier(data):
+    hold = data / 'postgres-upgrade-hold'
+    if hold.is_symlink() or not hold.is_dir():
+        raise Refused('a real laboratory upgrade hold is required')
+    if any(os.path.lexists(data / name) for name in ('postgres-lab-writer-active',
+           'postgres-init-in-progress', 'postgres-migration', 'postgres17-staging')):
+        raise Refused('unresolved writer or migration state blocks backup inspection')
+    info = hold.lstat()
+    return info.st_dev, info.st_ino
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--archive', required=True, help='local synthetic unencrypted backup')
@@ -282,17 +294,26 @@ def main():
     try:
         if not args.confirm_lab_writers_stopped:
             raise Refused('confirm all synthetic laboratory writers are stopped and isolated')
-        fd = os.open(args.archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as archive:
-            info = os.fstat(archive.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise Refused('backup archive must be a regular file')
-            result = verify_archive(archive, info.st_size, args.addon_slug, args.data_dir,
-                                    args.share_dir, args.backup_slug)
-            after = os.fstat(archive.fileno())
-            if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
-                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-                raise Refused('archive changed while being checked')
+        data = Path(args.data_dir)
+        data_fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(data_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            hold_id = inspection_barrier(data)
+            fd = os.open(args.archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as archive:
+                info = os.fstat(archive.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise Refused('backup archive must be a regular file')
+                result = verify_archive(archive, info.st_size, args.addon_slug, args.data_dir,
+                                        args.share_dir, args.backup_slug)
+                after = os.fstat(archive.fileno())
+                if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
+                        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                    raise Refused('archive changed while being checked')
+            if inspection_barrier(data) != hold_id:
+                raise Refused('laboratory upgrade hold changed while backup was checked')
+        finally:
+            os.close(data_fd)
         print('Laboratory archive content matched (' + str(result['verified_files']) +
               ' files); restore and migration remain unverified')
     except (Refused, OSError, ValueError, TypeError, KeyError, tarfile.TarError, EOFError) as exc:

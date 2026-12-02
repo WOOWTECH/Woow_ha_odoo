@@ -1,7 +1,9 @@
 """Supervisor archive preflight, using only synthetic files and a local stub."""
 import importlib.util
+import fcntl
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -190,6 +192,29 @@ def test_cli_compares_synthetic_archive_without_changing_source(source, tmp_path
     assert 'restore and migration remain unverified' in result.stdout
     assert (source[0] / 'postgres/global/pg_control').read_bytes() == b'control'
     assert (source[0] / 'postgres-upgrade-hold').is_dir()
+
+
+@pytest.mark.parametrize('condition', ['no-hold', 'writer', 'migration', 'lock'])
+def test_cli_backup_inspection_requires_quiescent_held_state(source, tmp_path, condition):
+    backup_path = tmp_path / 'backup.tar'
+    backup_path.write_bytes(archive(source))
+    data = source[0]
+    if condition != 'no-hold':
+        (data / 'postgres-upgrade-hold').mkdir()
+    if condition in ('writer', 'migration'):
+        (data / ('postgres-lab-writer-active' if condition == 'writer' else 'postgres-migration')).mkdir()
+    fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if condition == 'lock':
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = subprocess.run([sys.executable, str(ROOT / 'tools/pg17_backup_preflight.py'),
+            '--archive', str(backup_path), '--data-dir', str(data), '--share-dir', str(source[1]),
+            '--addon-slug', 'abc_odoo18ce', '--backup-slug', 'b1', '--confirm-lab-writers-stopped'],
+            capture_output=True, text=True)
+    finally:
+        os.close(fd)
+    assert result.returncode != 0
+    assert (data / 'postgres/global/pg_control').read_bytes() == b'control'
 
 
 def test_synthetic_archive_matches_then_restores_into_fresh_directory(source, tmp_path):

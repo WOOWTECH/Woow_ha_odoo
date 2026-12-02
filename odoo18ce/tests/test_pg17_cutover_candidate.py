@@ -29,6 +29,7 @@ def make_cluster(path, major):
 def setup_cutover(tmp_path):
     data = tmp_path / 'data'
     data.mkdir()
+    (data / 'postgres-upgrade-hold').mkdir()
     make_cluster(data / 'postgres', 16)
     make_cluster(data / 'postgres17-staging', 17)
     bins = {}
@@ -54,6 +55,23 @@ def test_explicit_confirmations_are_required_before_any_mutation(setup_cutover):
             cutover.run(value)
         assert not (data / 'postgres-migration').exists()
         assert (data / 'postgres/payload').read_text() == 'preserve 16'
+
+
+@pytest.mark.parametrize('kind', ['absent', 'symlink', 'writer'])
+def test_cutover_requires_hold_and_no_unresolved_writer(setup_cutover, kind):
+    data, args = setup_cutover
+    hold = data / 'postgres-upgrade-hold'
+    if kind != 'writer':
+        hold.rmdir()
+    if kind == 'symlink':
+        hold.symlink_to(data / 'postgres17-staging')
+    if kind == 'writer':
+        (data / 'postgres-lab-writer-active').mkdir()
+    with pytest.raises(cutover.Refused):
+        cutover.run(args('begin'))
+    assert not (data / 'postgres-migration').exists()
+    assert (data / 'postgres/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres17-staging/payload').read_text() == 'preserve 17'
 
 
 @pytest.mark.parametrize('interrupt_after', [1, 2])
@@ -155,6 +173,25 @@ def test_change_after_first_rename_stops_before_second_move(setup_cutover, monke
     assert (data / 'postgres16-preserved/payload').read_text() == 'unexpected write'
     assert (data / 'postgres17-staging/payload').read_text() == 'preserve 17'
     assert (data / 'postgres-migration/state.json').exists()
+
+
+@pytest.mark.parametrize('change', ['remove-hold', 'writer-appears'])
+def test_lost_barrier_after_first_rename_stops_next_move(setup_cutover, monkeypatch, change):
+    data, args = setup_cutover
+    real = cutover.no_replace_rename
+    def interrupted_barrier(source, target):
+        real(source, target)
+        if change == 'remove-hold':
+            (data / 'postgres-upgrade-hold').rmdir()
+        else:
+            (data / 'postgres-lab-writer-active').mkdir()
+    monkeypatch.setattr(cutover, 'no_replace_rename', interrupted_barrier)
+    with pytest.raises(cutover.Refused):
+        cutover.run(args('begin'))
+    assert not (data / 'postgres').exists()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres17-staging/payload').read_text() == 'preserve 17'
+    assert (data / 'postgres-migration/state.json').is_file()
 
 
 def test_old_journal_format_is_preserved_and_refused(setup_cutover):
