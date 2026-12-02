@@ -165,8 +165,8 @@ m.worker()
         os.close(read_fd)
 
 
-def test_real_multi_database_orm_read_and_registry_failure(synthetic):
-    assert actual_worker(synthetic, 'lab_a') == 'ok'
-    assert actual_worker(synthetic, 'lab_b') == 'ok'
-    assert actual_worker(synthetic, 'lab_invalid') == 'registry'
+def test_real_multi_database_orm_execution_is_disabled(synthetic):
+    assert actual_worker(synthetic, 'lab_a') == 'safety'
+    assert actual_worker(synthetic, 'lab_b') == 'safety'
+    assert actual_worker(synthetic, 'lab_invalid') == 'safety'
     assert actual_worker({**synthetic, 'db_user': 'synthetic'}, 'lab_a') == 'safety'

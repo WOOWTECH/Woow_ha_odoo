@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""LAB ONLY: aggregate Odoo ORM reads on disposable databases in isolation.
+"""LAB ONLY: disabled Odoo ORM probe; workers unconditionally refuse.
 
 Configuration, including database names, is read from stdin, never arguments.
 See ORM_PROBE.md. This is not PaaS acceptance or a production startup path.
 """
 import ctypes
 import ctypes.util
-from contextlib import closing
 import errno
 import json
 import math
@@ -17,7 +16,6 @@ import selectors
 import select
 import signal
 import socket
-import stat
 import subprocess
 import sys
 import time
@@ -129,83 +127,41 @@ def validate(config):
     return config
 
 
+def role_preflight(cursor):
+    """Conservative indicators only; a passing row never authorizes ORM execution."""
+    cursor.execute("""
+        SELECT current_setting('server_version_num')::int / 10000 = 17,
+          NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls),
+          NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid),
+          NOT pg_has_role(current_user, d.datdba, 'USAGE'),
+          NOT has_database_privilege(current_user, d.oid, 'CREATE'),
+          NOT EXISTS (SELECT 1 FROM pg_namespace n
+            WHERE has_schema_privilege(current_user, n.oid, 'CREATE')),
+          NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND ((c.relkind IN ('r','p','v','m','f') AND
+                (has_any_column_privilege(current_user,c.oid,'INSERT') OR
+                 has_any_column_privilege(current_user,c.oid,'UPDATE') OR
+                 has_table_privilege(current_user,c.oid,'DELETE') OR
+                 has_table_privilege(current_user,c.oid,'TRUNCATE'))) OR
+               (c.relkind='S' AND (has_sequence_privilege(current_user,c.oid,'USAGE') OR
+                                  has_sequence_privilege(current_user,c.oid,'UPDATE'))))),
+          NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname <> 'pg_catalog'
+              AND (p.prosecdef OR p.provolatile = 'v')
+              AND has_function_privilege(current_user,p.oid,'EXECUTE'))
+        FROM pg_roles r JOIN pg_database d ON d.datname=current_database()
+        WHERE r.rolname=current_user
+    """)
+    return cursor.fetchone()
+
+
 def probe_orm(config, db):
-    # Suppress all Odoo logs and model output in the subprocess. This runner
-    # does not install or upgrade modules, launch HTTP, or start cron workers.
-    import odoo
-    import psycopg2
-    from psycopg2.extensions import TRANSACTION_STATUS_IDLE
-    from odoo.modules.registry import Registry
-    try:
-        socket_path = Path(config['socket_dir']) / ('.s.PGSQL.' + str(config['port']))
-        if not stat.S_ISSOCK(socket_path.lstat().st_mode):
-            return 'safety'
-    except OSError:
-        return 'safety'
-    options = ['--config=/dev/null', '--no-http', '--max-cron-threads=0', '--workers=0', '--without-demo=all',
-               '--db_host=' + config['socket_dir'], '--db_port=' + str(config['port']),
-               '--db_user=' + config['db_user'], '--db_password=' + config.get('db_password', ''),
-               '--data-dir=' + config['data_dir'], '--addons-path=' + config['addons_path'],
-               '--log-level=critical']
-    odoo.tools.config.parse_config(options)
-    # Odoo 18 calls set_session(readonly=False), overriding PGOPTIONS. Enforce
-    # readonly at the start of each Odoo cursor transaction, before its query.
-    # A restricted PostgreSQL role and a disposable clone are still required.
-    original_execute = odoo.sql_db.Cursor.execute
-    def guarded_execute(cursor, *args, **kwargs):
-        if cursor._cnx.get_transaction_status() == TRANSACTION_STATUS_IDLE:
-            cursor._obj.execute('SET TRANSACTION READ ONLY')
-        return original_execute(cursor, *args, **kwargs)
-    odoo.sql_db.Cursor.execute = guarded_execute
-    try:
-        with closing(psycopg2.connect(host=config['socket_dir'], port=config['port'], user=config['db_user'],
-                                      password=config.get('db_password', ''), dbname=db)) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute('''
-                    SELECT current_setting('server_version_num')::int / 10000 = 17,
-                      NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls),
-                      NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid),
-                      NOT pg_has_role(current_user, d.datdba, 'USAGE'),
-                      NOT has_database_privilege(current_user, d.oid, 'CREATE'),
-                      NOT EXISTS (SELECT 1 FROM pg_namespace n
-                        WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
-                          AND has_schema_privilege(current_user, n.oid, 'CREATE')),
-                      NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                        WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
-                          AND ((c.relkind IN ('r','p','v','m','f') AND
-                            (has_table_privilege(current_user,c.oid,'INSERT') OR
-                             has_table_privilege(current_user,c.oid,'UPDATE') OR
-                             has_table_privilege(current_user,c.oid,'DELETE') OR
-                             has_table_privilege(current_user,c.oid,'TRUNCATE'))) OR
-                           (c.relkind='S' AND (has_sequence_privilege(current_user,c.oid,'USAGE') OR
-                                              has_sequence_privilege(current_user,c.oid,'UPDATE')))))
-                    FROM pg_roles r JOIN pg_database d ON d.datname=current_database()
-                    WHERE r.rolname=current_user
-                ''')
-                row = cursor.fetchone()
-                if not row or not all(row):
-                    return 'safety'
-    except Exception:
-        return 'safety'
-    try:
-        registry = Registry(db)
-    except Exception:
-        return 'registry'
-    try:
-        if odoo.sql_db.Cursor.execute is not guarded_execute:
-            return 'safety'
-        with registry.cursor() as cr:
-            cr.execute("SELECT current_setting('transaction_read_only')")
-            if cr.fetchone()[0] != 'on':
-                return 'read'
-            env = odoo.api.Environment(cr, odoo.SUPERUSER_ID, {})
-            # No records, fields, database names or counts leave the process.
-            for model in ('res.partner', 'res.company', 'ir.module.module', 'ir.attachment'):
-                env[model].search([], limit=1).read(['id'])
-            cr.rollback()
-    except Exception:
-        return 'read'
-    return 'ok'
+    # Deliberate unconditional gate: flags and ACL checks cannot prove that
+    # addon/native code or database functions are harmless. Do not connect,
+    # import Odoo, inspect input data, or offer a runtime bypass. The isolated
+    # role_preflight is exercised against disposable synthetic PG in tests.
+    return 'safety'
 
 
 def worker():
@@ -223,8 +179,6 @@ def worker():
         if db not in config['databases']:
             raise Refused('input')
         restrict_sockets()
-        if config.get('python_path'):
-            sys.path.insert(0, config['python_path'])
         status = probe_orm(config, db)
     except BaseException as exc:
         status = 'isolation' if isinstance(exc, Refused) and str(exc) == 'isolation' else 'worker'

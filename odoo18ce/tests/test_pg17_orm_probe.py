@@ -163,3 +163,22 @@ time.sleep(30)
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_orm_gate_refuses_without_opening_db_or_importing_odoo(monkeypatch):
+    import builtins
+    original_import = builtins.__import__
+    def guarded_import(name, *args, **kwargs):
+        if name in ('odoo', 'psycopg2'):
+            raise AssertionError('disabled gate attempted runtime import')
+        return original_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, '__import__', guarded_import)
+    assert probe.probe_orm({}, 'synthetic') == 'safety'
+
+
+def test_filtered_worker_returns_safety_without_database_or_odoo(tmp_path, monkeypatch):
+    import test_pg17_orm_real as integration
+    monkeypatch.setattr(integration, 'ODOOPY', sys.executable)
+    value = config(tmp_path)
+    # There is no PostgreSQL socket or Odoo runtime in this directory.
+    assert integration.actual_worker(value, value['databases'][0]) == 'safety'
