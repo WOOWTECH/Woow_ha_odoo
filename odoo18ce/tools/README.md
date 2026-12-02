@@ -40,9 +40,14 @@ addon gate, backup CLI, and cutover tool reject an unresolved writer marker.
 
 After the laboratory writer has stopped, `hold` takes the same flock, checks
 for the marker and a clean stopped PG16, then creates and fsyncs the persistent
-upgrade hold. The backup CLI takes that lock and requires the hold, and the
+upgrade hold and a random 256-bit laboratory epoch in its identity file. The
+hold and cutover commands refuse an incomplete or old empty hold; retain it
+for manual investigation. The backup CLI takes that lock and requires the hold, and the
 cutover tool takes that lock and requires both the hold and no writer marker.
-The hold remains after `rollback`, `resume`, and `finish`, including when the
+The backup CLI checks only the hold directory identity, not its epoch; its
+result is not a cutover authorization. The cutover journal binds the hold's device, inode and epoch, rechecking them
+before each move and before journal removal; a replaced hold or identity
+refuses recovery. The hold remains after `rollback`, `resume`, and `finish`, including when the
 cutover journal is removed. Thus restarting these cooperating lab processes
 cannot silently release the barrier; stale or incomplete state requires
 manual investigation. The low-level HTTP/stream comparison functions do not
@@ -56,6 +61,11 @@ operator must keep all other writers isolated, and no production startup uses
 this coordinator. The confirmations and hold do not prove backup integrity,
 application consistency, or independent storage. Never apply it to customer
 data. No automatic removal of a stale writer marker or hold is implemented.
+The epoch is not an authenticated lease, a durable distributed fence, or
+proof of continuous isolation; a non-cooperating actor can change and restore
+state between checks. Startup gates still have a check-to-use race with hold
+creation, and do not stop already-running services. Storage or mount changes
+may also prevent matching an old device/inode after restart, which fails closed.
 
 ## Laboratory backup inspection
 
@@ -202,9 +212,9 @@ changed cluster identity or contents stops recovery without deletion. Each
 inspection reads and hashes every regular file in both clusters, including
 WAL, and records paths and permission bits; this may take substantial time
 and I/O. It compares the result at each recovery step, and refuses changes
-even if `pg_control` is unchanged. Format 2 journals contain these hashes;
-older format 1 journals cannot be resumed with this version and must be
-preserved for manual investigation.
+even if `pg_control` is unchanged. Format 3 journals include these hashes and
+the original hold identity. Older format 1 or 2 journals lack the hold epoch
+and cannot be resumed with this version; preserve them for manual investigation.
 An incomplete journal created before `state.json` is durable requires manual
 investigation. The guard also blocks the retained staging directory after a
 rollback. `finish` removes the journal only in the switched layout and with

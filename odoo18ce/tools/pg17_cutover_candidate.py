@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import stat
 import subprocess
 import sys
@@ -140,7 +141,13 @@ def journal_load(marker):
         raise Refused('migration journal is missing or incomplete; preserve all directories for manual investigation')
     try:
         obj = json.loads(state.read_text())
-        if set(obj) != {'format', 'source', 'target'} or obj['format'] != 2:
+        if set(obj) != {'format', 'source', 'target', 'hold'} or obj['format'] != 3:
+            raise ValueError()
+        hold = obj['hold']
+        if (set(hold) != {'device', 'inode', 'token'} or
+                any(type(hold[key]) is not int or hold[key] < 0 for key in ('device', 'inode')) or
+                not isinstance(hold['token'], str) or len(hold['token']) != 64 or
+                any(c not in '0123456789abcdef' for c in hold['token'])):
             raise ValueError()
         for name, major in (('source', 16), ('target', 17)):
             item = obj[name]
@@ -182,13 +189,59 @@ def remove_marker(marker):
     sync_dir(marker.parent)
 
 
-def require_barrier(data):
-    if not real_dir(data / 'postgres-upgrade-hold'):
-        raise Refused('a real, persistent upgrade hold is required')
+def create_hold(data):
+    """Create a durable laboratory epoch. Incomplete creation stays blocking."""
+    marker = data / 'postgres-upgrade-hold'
+    os.mkdir(marker, 0o700)
+    sync_dir(data)
+    fd = os.open(marker / 'identity', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as out:
+        out.write(secrets.token_hex(32) + '\n')
+        out.flush()
+        os.fsync(out.fileno())
+    sync_dir(marker)
+    sync_dir(data)
+
+
+def require_barrier(data, expected=None):
+    marker = data / 'postgres-upgrade-hold'
+    try:
+        fd = os.open(marker, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            token_fd = os.open('identity', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            try:
+                before = os.fstat(token_fd)
+                raw = os.read(token_fd, 66)
+                after = os.fstat(token_fd)
+            finally:
+                os.close(token_fd)
+            current = os.stat(marker, follow_symlinks=False)
+            token_current = os.stat('identity', dir_fd=fd, follow_symlinks=False)
+            if (not stat.S_ISREG(before.st_mode) or before.st_size != 65 or
+                    (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) !=
+                    (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) or
+                    (before.st_dev, before.st_ino) != (token_current.st_dev, token_current.st_ino) or
+                    not stat.S_ISDIR(current.st_mode) or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)):
+                raise Refused('upgrade hold identity changed')
+            try:
+                token = raw.decode('ascii')
+            except UnicodeDecodeError:
+                raise Refused('invalid upgrade hold identity') from None
+            if len(token) != 65 or token[-1] != '\n' or any(c not in '0123456789abcdef' for c in token[:-1]):
+                raise Refused('invalid upgrade hold identity')
+            identity = {'device': info.st_dev, 'inode': info.st_ino, 'token': token[:-1]}
+        finally:
+            os.close(fd)
+    except OSError:
+        raise Refused('a complete, real persistent upgrade hold is required') from None
+    if expected is not None and identity != expected:
+        raise Refused('upgrade hold identity changed; preserve migration state')
     if present(data / 'postgres-lab-writer-active'):
         raise Refused('laboratory writer state is active or unresolved')
     if present(data / 'postgres-init-in-progress'):
         raise Refused('interrupted initialization requires manual investigation')
+    return identity
 
 
 def run(args):
@@ -201,17 +254,17 @@ def run(args):
     fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require_barrier(data)
+        hold_id = require_barrier(data)
         if args.action == 'begin':
             if not (args.confirm_backup and args.confirm_data and args.confirm_isolation):
                 raise Refused('begin requires all three explicit confirmations')
             if present(marker) or present(old) or present(data / 'postgres16-backup'):
                 raise Refused('migration marker or preserved directory already exists')
-            state = {'format': 2, 'source': fingerprint(active, 16, bins[16]),
+            state = {'format': 3, 'hold': hold_id, 'source': fingerprint(active, 16, bins[16]),
                      'target': fingerprint(staging, 17, bins[17])}
             if state['source']['system_id'] == state['target']['system_id']:
                 raise Refused('source and target identity unexpectedly match')
-            require_barrier(data)
+            require_barrier(data, hold_id)
             os.mkdir(marker, 0o700)
             sync_dir(data)
             journal = os.open(marker / 'state.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -223,6 +276,7 @@ def run(args):
             sync_dir(marker)
         else:
             state = journal_load(marker)
+            require_barrier(data, state['hold'])
         # A durable pre-exposure intent is independent of current data bytes:
         # even an identical later snapshot cannot prove no target writes ran.
         # Any object at this path, including a symlink or an incomplete mkdir,
@@ -234,7 +288,7 @@ def run(args):
         if args.action == 'mark-target-exposed':
             if phase != 'switched':
                 raise Refused('target exposure requires the switched layout')
-            require_barrier(data)
+            require_barrier(data, state['hold'])
             # The caller must not permit target startup/writes until BOTH
             # fsyncs succeed. If interrupted, the marker blocks recovery.
             os.mkdir(exposed, 0o700)
@@ -244,34 +298,35 @@ def run(args):
             return
         if args.action in ('begin', 'resume'):
             if phase == 'initial':
-                require_barrier(data)
+                require_barrier(data, state['hold'])
                 no_replace_rename(active, old)
                 phase = identify(data, state, bins)
             if phase == 'between':
-                require_barrier(data)
+                require_barrier(data, state['hold'])
                 no_replace_rename(staging, active)
                 phase = identify(data, state, bins)
             if phase != 'switched':
                 raise Refused('could not establish switched layout')
+            require_barrier(data, state['hold'])
             print('PG17 is staged at postgres; journal still blocks startup. Validate before finish, or rollback.')
         elif args.action == 'rollback':
             if phase == 'switched':
-                require_barrier(data)
+                require_barrier(data, state['hold'])
                 no_replace_rename(active, staging)
                 phase = identify(data, state, bins)
             if phase == 'between':
-                require_barrier(data)
+                require_barrier(data, state['hold'])
                 no_replace_rename(old, active)
                 phase = identify(data, state, bins)
             if phase != 'initial':
                 raise Refused('could not restore the source layout')
-            require_barrier(data)
+            require_barrier(data, state['hold'])
             remove_marker(marker)
             print('PG16 is restored at postgres; PG17 staging is retained and blocks this draft addon.')
         elif args.action == 'finish':
             if phase != 'switched' or not (args.confirm_backup and args.confirm_data and args.confirm_isolation):
                 raise Refused('finish requires switched layout and all three explicit confirmations')
-            require_barrier(data)
+            require_barrier(data, state['hold'])
             remove_marker(marker)
             print('Journal removed; PG16 is preserved. Once PG17 accepts writes the old copy is stale.')
     finally:

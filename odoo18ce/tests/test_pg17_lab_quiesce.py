@@ -2,6 +2,7 @@
 import fcntl
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 
@@ -76,3 +77,37 @@ def test_hold_is_persistent_and_refuses_new_writer(tmp_path):
     assert cli(lab, 'hold', bins).returncode == 0
     assert cli(lab, 'serve', bins).returncode != 0
     assert (lab / 'data/postgres-upgrade-hold').is_dir()
+
+
+def test_incomplete_hold_is_not_adopted_or_repaired(tmp_path):
+    lab, bins = make_lab(tmp_path)
+    marker = lab / 'data/postgres-upgrade-hold'
+    marker.mkdir()
+    assert cli(lab, 'hold', bins).returncode != 0
+    assert list(marker.iterdir()) == []
+    assert cli(lab, 'serve', bins).returncode != 0
+
+
+def test_crash_while_creating_hold_leaves_startup_blocked(tmp_path):
+    lab, bins = make_lab(tmp_path)
+    script = '''
+import os, pathlib, signal, sys
+sys.path.insert(0, sys.argv[1])
+import pg17_cutover_candidate as m
+original = m.sync_dir
+def crash_after_hold_directory(path):
+    original(path)
+    if pathlib.Path(path) == pathlib.Path(sys.argv[2]):
+        os.kill(os.getpid(), signal.SIGKILL)
+m.sync_dir = crash_after_hold_directory
+m.create_hold(pathlib.Path(sys.argv[2]))
+'''
+    proc = subprocess.run([sys.executable, '-c', script, str(ROOT / 'tools'), str(lab / 'data')])
+    assert proc.returncode == -signal.SIGKILL
+    marker = lab / 'data/postgres-upgrade-hold'
+    assert marker.is_dir() and not (marker / 'identity').exists()
+    assert cli(lab, 'hold', bins).returncode != 0
+    assert cli(lab, 'serve', bins).returncode != 0
+    gate = ROOT / 'rootfs/usr/local/lib/postgres-layout.sh'
+    for mode in ('init', 'run'):
+        assert subprocess.run(['bash', str(gate), str(lab / 'data'), mode], capture_output=True).returncode != 0

@@ -29,7 +29,7 @@ def make_cluster(path, major):
 def setup_cutover(tmp_path):
     data = tmp_path / 'data'
     data.mkdir()
-    (data / 'postgres-upgrade-hold').mkdir()
+    cutover.create_hold(data)
     make_cluster(data / 'postgres', 16)
     make_cluster(data / 'postgres17-staging', 17)
     bins = {}
@@ -62,6 +62,7 @@ def test_cutover_requires_hold_and_no_unresolved_writer(setup_cutover, kind):
     data, args = setup_cutover
     hold = data / 'postgres-upgrade-hold'
     if kind != 'writer':
+        (hold / 'identity').unlink()
         hold.rmdir()
     if kind == 'symlink':
         hold.symlink_to(data / 'postgres17-staging')
@@ -182,6 +183,7 @@ def test_lost_barrier_after_first_rename_stops_next_move(setup_cutover, monkeypa
     def interrupted_barrier(source, target):
         real(source, target)
         if change == 'remove-hold':
+            (data / 'postgres-upgrade-hold/identity').unlink()
             (data / 'postgres-upgrade-hold').rmdir()
         else:
             (data / 'postgres-lab-writer-active').mkdir()
@@ -209,6 +211,109 @@ def test_old_journal_format_is_preserved_and_refused(setup_cutover):
     assert journal.exists()
     assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
     assert (data / 'postgres/payload').read_text() == 'preserve 17'
+
+
+@pytest.mark.parametrize('mutation', ['replace-hold', 'replace-token'])
+def test_hold_epoch_change_during_switch_stops_next_move(setup_cutover, monkeypatch, mutation):
+    data, args = setup_cutover
+    real = cutover.no_replace_rename
+    def interrupt(source, target):
+        real(source, target)
+        hold = data / 'postgres-upgrade-hold'
+        if mutation == 'replace-hold':
+            # Independent, non-cooperating process races the held directory lock.
+            script = '''
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location('cutover', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+data = pathlib.Path(sys.argv[2])
+(data / 'postgres-upgrade-hold').rename(data / 'former-hold')
+m.create_hold(data)
+'''
+            subprocess.run([sys.executable, '-c', script, str(ROOT / 'tools/pg17_cutover_candidate.py'),
+                            str(data)], check=True)
+        else:
+            (hold / 'identity').write_text('a' * 64 + '\n')
+    monkeypatch.setattr(cutover, 'no_replace_rename', interrupt)
+    with pytest.raises(cutover.Refused, match='hold identity changed'):
+        cutover.run(args('begin'))
+    assert not (data / 'postgres').exists()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres17-staging/payload').read_text() == 'preserve 17'
+    assert (data / 'postgres-migration/state.json').exists()
+
+
+@pytest.mark.parametrize('action', ['resume', 'rollback', 'finish'])
+def test_replaced_hold_after_crash_never_authorizes_recovery(setup_cutover, action):
+    data, args = setup_cutover
+    opts = args('begin')
+    script = '''
+import importlib.util, os, signal, sys
+from argparse import Namespace
+spec = importlib.util.spec_from_file_location('cutover', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+rename = m.no_replace_rename
+def crash(source, target):
+    rename(source, target)
+    os.kill(os.getpid(), signal.SIGKILL)
+m.no_replace_rename = crash
+m.run(Namespace(data_dir=sys.argv[2], pg16_bin=sys.argv[3], pg17_bin=sys.argv[4],
+    action='begin', confirm_backup=True, confirm_data=True, confirm_isolation=True))
+'''
+    proc = subprocess.run([sys.executable, '-c', script, str(ROOT / 'tools/pg17_cutover_candidate.py'),
+                           str(data), opts.pg16_bin, opts.pg17_bin])
+    assert proc.returncode == -signal.SIGKILL
+    (data / 'postgres-upgrade-hold').rename(data / 'former-hold')
+    cutover.create_hold(data)
+    with pytest.raises(cutover.Refused, match='hold identity changed'):
+        cutover.run(args(action))
+    assert (data / 'postgres-migration/state.json').is_file()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres17-staging/payload').read_text() == 'preserve 17'
+    assert not (data / 'postgres').exists()
+
+
+@pytest.mark.parametrize('action', ['resume', 'rollback', 'finish', 'mark-target-exposed'])
+def test_replaced_hold_after_switch_never_authorizes_action(setup_cutover, action):
+    data, args = setup_cutover
+    cutover.run(args('begin'))
+    (data / 'postgres-upgrade-hold').rename(data / 'former-hold')
+    cutover.create_hold(data)
+    with pytest.raises(cutover.Refused, match='hold identity changed'):
+        cutover.run(args(action))
+    assert (data / 'postgres-migration/state.json').is_file()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres/payload').read_text() == 'preserve 17'
+
+
+def test_format_two_journal_is_not_silently_upgraded(setup_cutover):
+    data, args = setup_cutover
+    cutover.run(args('begin'))
+    path = data / 'postgres-migration/state.json'
+    state = json.loads(path.read_text())
+    state['format'] = 2
+    del state['hold']
+    path.write_text(json.dumps(state))
+    for action in ('resume', 'rollback', 'finish'):
+        with pytest.raises(cutover.Refused, match='invalid migration journal'):
+            cutover.run(args(action))
+    assert path.is_file()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+
+
+@pytest.mark.parametrize('kind', ['missing', 'truncated', 'symlink'])
+def test_incomplete_hold_identity_blocks_cutover(setup_cutover, kind):
+    data, args = setup_cutover
+    identity = data / 'postgres-upgrade-hold/identity'
+    identity.unlink()
+    if kind == 'truncated':
+        identity.write_text('partial')
+    elif kind == 'symlink':
+        identity.symlink_to(data / 'postgres/PG_VERSION')
+    with pytest.raises(cutover.Refused):
+        cutover.run(args('begin'))
+    assert not (data / 'postgres-migration').exists()
+    assert (data / 'postgres/payload').read_text() == 'preserve 16'
 
 
 @pytest.mark.parametrize('interrupt_after', [1, 2])

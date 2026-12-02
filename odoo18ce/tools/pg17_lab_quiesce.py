@@ -77,15 +77,12 @@ def hold(lab, pg16_bin):
         no_marker(data, 'postgres-lab-writer-active', 'postgres-init-in-progress')
         marker = data / 'postgres-upgrade-hold'
         if cutover.present(marker):
-            if not cutover.real_dir(marker):
-                raise Refused('upgrade hold is not a real directory')
+            cutover.require_barrier(data)
             return
         no_marker(data, 'postgres-migration', 'postgres16-preserved', 'postgres16-backup')
         # The operator must also keep all non-cooperating writers isolated.
         cutover.fingerprint(data / 'postgres', 16, Path(pg16_bin))
-        os.mkdir(marker, 0o700)
-        cutover.sync_dir(marker)
-        cutover.sync_dir(data)
+        cutover.create_hold(data)
     finally:
         os.close(fd)
 
