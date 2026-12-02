@@ -75,3 +75,61 @@ network namespace precheck because this host cannot create one. No complete
 `--network none` container test on the target HAOS/Odoo image has been shown.
 This draft does not verify real addons, attachments, Supervisor restore, Odoo
 startup, upgrade readiness or PaaS acceptance.
+
+## Separate synthetic application exercise
+
+`tests/test_pg17_odoo_application_synthetic.py` is a separate opt-in test. It
+never calls or re-enables `probe_orm`. It accepts paths to trusted runtime
+artifacts, but **no database host, socket, data directory, database names,
+credentials or addon paths**: the fixture always runs `initdb` in a fresh
+private temporary directory, starts its own private PG17, creates its own
+synthetic database and role, and deletes the directory afterwards. It refuses
+an Odoo checkout unless its HEAD is exactly
+`759e02af99868f9ed4bfa93d08ee7077173d92eb` and its tracked, untracked and
+ignored files are clean. Only that official Odoo source tree's core addons are
+used; do not point it at a customer runtime or customer addons. This check is
+not a substitute for verifying the provenance and integrity of the interpreter,
+Python packages, PostgreSQL binaries and Odoo checkout.
+
+The test initializes Odoo `base` on synthetic PG17, creates one synthetic
+partner, then runs `odoo-bin --stop-after-init --no-http` with zero cron
+threads and a synthetic PG role granted SELECT on its application objects; it
+separately reads that partner through the actual Odoo registry. PostgreSQL
+default PUBLIC privileges remain, so this is not a fully SELECT-only role. It checks the role and transaction read-only
+setting at read time, and verifies direct UPDATE is denied. It also injects a
+missing DB, revoked SELECT (then restores it), a worker timeout with a forked
+child, and PostgreSQL shutdown. Child output is limited to fixed `ok`/`error`
+markers; database and Odoo process stderr is discarded. The fixture uses a PG
+superuser to initialize and seed only its own synthetic cluster. The Odoo ORM
+identity for the read is its superuser ID; the PG role is restricted, but
+function side effects or arbitrary Python still cannot be ruled out by grants.
+
+Run with the same `SYNTHETIC_PG17_BIN` and `SYNTHETIC_PG17_LIB` described above,
+plus `SYNTHETIC_ODOO_ROOT` pointing to the clean pinned official checkout and
+`SYNTHETIC_ODOO_PYTHON` pointing to a trusted Python 3.12 environment containing
+Odoo's dependencies, psycopg2 and pytest:
+
+```sh
+"$SYNTHETIC_ODOO_PYTHON" -m pytest -q odoo18ce/tests/test_pg17_odoo_application_synthetic.py
+```
+
+For this development run the official Odoo 18.0 git source was checked out at
+the pinned commit; dependencies followed that checkout's requirements except
+`psycopg2-binary==2.9.9` replaced the source psycopg2 build and python-ldap was
+not installed. PostgreSQL was Ubuntu PGDG 17.12, not the HAOS image. The PG
+binaries used a local bundled libpq from psycopg2-binary 2.9.13. These are
+experiment inputs, not a verified lockfile or image supply-chain attestation.
+
+Before Python or Odoo starts, the test child installs seccomp to deny non-Unix
+sockets and listeners; PostgreSQL starts with its own filter denying non-Unix
+sockets and with `listen_addresses` empty. Each Odoo process has a timeout and
+process-group cleanup. On this host user/network namespace creation was denied,
+so there is **no filesystem, mount, PID or network namespace boundary**: Unix
+socket connections and files accessible to the local user remain reachable,
+and PG's Unix listener is required. Only trusted runtime code and synthetic
+data are acceptable in this local test. A disposable VM or properly isolated
+container with no host mounts/sockets, credentials or other processes is still
+required for stronger containment, and timeout/crash cleanup must include the
+whole VM/container. These results do not establish compatibility with the HAOS
+image, customer addons or real backups; they do not validate Supervisor,
+attachments, HTTP, business workflows, or PaaS acceptance.
