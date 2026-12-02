@@ -171,10 +171,14 @@ def main():
     parser.add_argument('--pg17-share', type=Path)
     parser.add_argument('--synthetic-only', action='store_true', required=True)
     parser.add_argument('--with-odoo', action='store_true')
+    parser.add_argument('--cold-restore', action='store_true',
+                        help='synthetic archive restore before conversion; requires --with-odoo')
     parser.add_argument('--odoo-root', type=Path)
     parser.add_argument('--odoo-python', type=Path)
     args = parser.parse_args()
     preflight()
+    if args.cold_restore and not args.with_odoo:
+        raise Refused('synthetic cold restore requires --with-odoo')
     if args.with_odoo != bool(args.odoo_root and args.odoo_python):
         raise Refused('Odoo mode requires both trusted runtime paths')
     if not args.with_odoo and (args.odoo_root or args.odoo_python):
@@ -202,6 +206,7 @@ def main():
         failed = Server(args.pg17_bin, failed_dir, sock, target_port, root / 'pg17-failed.log', env)
         target = None
         fixture = None
+        cold_result = None
         try:
             source.start(); assert_owned(args.pg17_bin, source, 'postgres')
             sql(args.pg17_bin, source, 'postgres', 'postgres', 'CREATE ROLE odoo_owner LOGIN')
@@ -214,7 +219,19 @@ def main():
             sql(args.pg17_bin, source, 'postgres', 'odoo_aux', "CREATE TABLE marker (value text); INSERT INTO marker VALUES ('aux-only')")
             if args.with_odoo:
                 fixture = synthetic_odoo.OdooFixture(args.odoo_root, args.odoo_python, root, env, invoke, sql, args.pg17_bin)
-                fixture.prepare(source)
+                fixture.prepare(source, copy_target=not args.cold_restore)
+                if args.cold_restore:
+                    # Freeze the original before generating the test-only archive.
+                    source.stop()
+                    import synthetic_cold_bridge as bridge
+                    cold_result = bridge.make_restored_copy(root, data, fixture.src_data, args.pg16_bin)
+                    data = cold_result['data']
+                    fixture.use_restored_source(data)
+                    source_dir = data / 'postgres'
+                    target_dir = data / 'postgres17-staging'
+                    source = Server(args.pg16_bin, source_dir, sock, source_port, root / 'pg16-restored.log', env)
+                    source.start(); assert_owned(args.pg17_bin, source, 'postgres')
+                    fixture._orm(source, fixture.src_data, 'synthetic_reader', 'read')
             failed.start(); assert_owned(args.pg17_bin, failed, 'ha_migration_lab')
             shim = root / 'shim'; shim.mkdir(mode=0o700)
             for name in ('pg_dump', 'pg_dumpall'):
@@ -322,8 +339,11 @@ c.run(Namespace(action='begin',data_dir=sys.argv[2],pg16_bin=sys.argv[3],pg17_bi
                     raise Refused('preserved PG16 was unexpectedly modified')
             finally:
                 preserved.stop()
+            if cold_result:
+                bridge.assert_original_retained(cold_result, args.pg16_bin)
             print('PASS: helper failure + dirty target; migration data; interrupted cutover; PG17 write blocks rollback'
-                  + ('; Odoo ORM and filestore synthetic checks' if fixture else ''))
+                  + ('; Odoo ORM and filestore synthetic checks' if fixture else '')
+                  + ('; synthetic PG16 cold archive restored and original retained' if cold_result else ''))
         finally:
             for server in (target, failed, source):
                 if server is not None:

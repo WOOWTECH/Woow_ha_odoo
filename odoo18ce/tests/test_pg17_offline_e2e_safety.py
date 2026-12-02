@@ -97,3 +97,15 @@ def test_odoo_mode_requires_both_paths_before_postgres(monkeypatch):
                                       '--synthetic-only', '--with-odoo', '--odoo-root', '/none'])
     with pytest.raises(e2e.Refused, match='requires both'):
         e2e.main()
+
+
+def test_cold_restore_requires_odoo_before_postgres(monkeypatch):
+    import sys
+    monkeypatch.setattr(e2e, 'preflight', lambda: None)
+    def no_start(*_args, **_kwargs):
+        raise AssertionError('PG preflight must not be reached')
+    monkeypatch.setattr(e2e, 'check_bins', no_start)
+    monkeypatch.setattr(sys, 'argv', ['e2e', '--pg16-bin', '/none', '--pg17-bin', '/none',
+                                    '--synthetic-only', '--cold-restore'])
+    with pytest.raises(e2e.Refused, match='requires --with-odoo'):
+        e2e.main()

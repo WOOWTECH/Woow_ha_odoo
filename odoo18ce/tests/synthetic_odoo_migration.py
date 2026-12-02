@@ -80,7 +80,7 @@ class OdooFixture:
         if count != '1':
             raise FixtureError('synthetic Odoo database owner or privileges differ')
 
-    def prepare(self, server):
+    def prepare(self, server, *, copy_target=True):
         self.sql(self.pgclient, server, 'postgres', 'postgres',
                  'CREATE ROLE synthetic_odoo LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION')
         self.sql(self.pgclient, server, 'postgres', 'postgres',
@@ -103,7 +103,14 @@ class OdooFixture:
                           'GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO synthetic_reader'):
             self.sql(self.pgclient, server, 'postgres', DB, statement)
         self._orm(server, self.src_data, 'synthetic_reader', 'read')
-        copy_synthetic_filestore(self.src_data / 'filestore' / DB, self.dst_data / 'filestore' / DB)
+        if copy_target:
+            copy_synthetic_filestore(self.src_data / 'filestore' / DB, self.dst_data / 'filestore' / DB)
+
+    def use_restored_source(self, restored_data):
+        # Only the synthetic archive's restored Odoo data is accepted here.
+        restored = Path(restored_data) / 'odoo'
+        copy_synthetic_filestore(restored / 'filestore' / DB, self.dst_data / 'filestore' / DB)
+        self.src_data = restored
 
     def verify(self, server):
         self._check_owner(server, 'ha_migration_lab')

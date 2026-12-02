@@ -217,3 +217,48 @@ The first HAOS execution stopped when Odoo refused the `postgres` database
 user. After the fixture was changed to create and verify a separate synthetic
 owner, the remote run above passed. Any new failure or timeout must be reported
 as such.
+
+### PG16 cold restored copy → PG17 → Odoo (new, not yet run)
+
+Add `--cold-restore` to the same isolated Odoo test. The harness stops its new
+PG16, uses the existing synthetic cold lab's archive generator and bounded
+extractor, and runs the real backup preflight against that archive. It starts
+only the extracted PG16 copy, reads the real Odoo fixture and attachment from
+that copy, and uses it as the logical helper's source. The PG17 Odoo filestore
+is copied from the restored copy, not the earlier seed directory. The existing
+failure injection, cutover interruption and PG17-write rollback refusal also
+operate on the restored copy. Before success the test checks that the original
+stopped PG16, original synthetic attachment and archive remain unchanged.
+All are removed with the private temporary test directory on normal completion.
+
+For the already prepared **disposable** HAOS test container described above,
+after copying this commit's tree and staging its verified dependencies, the
+previously used paths give the following command (change paths only to match
+the isolated container, never to point at existing data):
+
+```sh
+timeout --signal=TERM --kill-after=10s 1800s python3 \
+  /tmp/pg17-e2e/odoo18ce/tests/pg17_offline_e2e.py --synthetic-only \
+  --pg16-bin /usr/lib/postgresql/16/bin --pg16-share /usr/share/postgresql/16 \
+  --pg17-bin /tmp/usr/lib/postgresql/17/bin --pg17-share /tmp/usr/share/postgresql/17 \
+  --with-odoo --odoo-root /tmp/synthetic-odoo --odoo-python /usr/bin/python3 \
+  --cold-restore
+```
+
+Run as the non-root test user, in a no-network, no-bind-mount container with
+no credentials and an executable private tmpfs; preserve the other isolation
+and cleanup requirements above. The extra archive and restored PG16 require
+additional temporary storage and memory: size the container and tmpfs for the
+disposable host, and stop on resource pressure. The unchanged synthetic
+extractor refuses more than 384 MiB uncompressed or 12,000 members; do not
+raise these limits to turn a refusal into a pass. The `timeout` and the
+container's `--init`/`--rm` handle abnormal termination.
+
+Require exit 0 and a final `PASS` containing both `Odoo ORM and filestore
+synthetic checks` and `synthetic PG16 cold archive restored and original
+retained`. A refusal, timeout, missing line, or container resource failure is
+not a pass. The new cold-restore combination has only lightweight local tests;
+the earlier HAOS evidence above does **not** cover it. The synthetic archive
+and extractor are not Supervisor's native backup/restore, and this does not
+establish a separate backup fault domain, test real addons or customer data,
+or authorize an HA upgrade or production rollback.

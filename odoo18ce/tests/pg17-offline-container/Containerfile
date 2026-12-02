@@ -10,6 +10,10 @@ COPY odoo18ce/tests/synthetic_odoo_migration.py /opt/pg17-e2e/tests/
 COPY odoo18ce/tests/synthetic_odoo_runtime.py /opt/pg17-e2e/tests/
 COPY odoo18ce/tests/synthetic_odoo_attachment.py /opt/pg17-e2e/tests/
 COPY odoo18ce/tools/pg17_orm_probe.py /opt/pg17-e2e/tools/
+COPY odoo18ce/tools/pg17_backup_preflight.py /opt/pg17-e2e/tools/
+COPY odoo18ce/tools/pg17_lab_quiesce.py /opt/pg17-e2e/tools/
+COPY odoo18ce/tests/synthetic_cold_bridge.py /opt/pg17-e2e/tests/
+COPY odoo18ce/tests/in_image/pg16_cold_backup_lab.py /opt/pg17-e2e/tests/in_image/
 USER 65532:65532
 WORKDIR /tmp
 ENTRYPOINT ["timeout", "--signal=TERM", "--kill-after=10s", "600s", "python3", "/opt/pg17-e2e/tests/pg17_offline_e2e.py", "--pg16-bin", "/opt/pg16/bin", "--pg17-bin", "/opt/pg17/bin", "--synthetic-only"]
