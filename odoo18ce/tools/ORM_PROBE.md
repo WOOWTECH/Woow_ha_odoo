@@ -136,6 +136,29 @@ attachments, HTTP, business workflows, or PaaS acceptance.
 
 ### Synthetic attachment consistency extension
 
+On 2026-12-02 this extended opt-in test was run on the user-designated HAOS
+host in a new disposable container from HA Odoo image
+`sha256:8cc89a1e86186c7175095b1002803fa1eba9c65e450833fa3330cd90c9456da4`.
+It used PostgreSQL 17.12, image Python 3.11.2 and psycopg2 2.9.10, plus pytest
+8.4.2 and an offline checkout of the pinned official Odoo source commit above.
+The source Git pack and test file SHA-256 matched the local copies; the checkout
+was clean. The container had `--network none`, no mounts or published ports,
+2 GiB memory, 1 CPU and 200 PID limits. PostgreSQL used a private Unix socket;
+the test additionally installed its seccomp restrictions. The fixture created
+its own new synthetic cluster, database, partner, attachment and filestore.
+
+**All eight tests passed in 73.95 seconds**, including application startup and
+ORM read, denied writes, missing or revoked access, missing and corrupt
+attachment followed by recovery, timeout cleanup and database shutdown. The
+test container and host staging directory were independently confirmed absent
+afterward; the existing Odoo container was running with the same StartedAt as
+before. No existing Odoo data, addon mount, credentials, or real backup was
+used. This is a fresh PG17 test, **not** PG16-to-PG17 data migration, true
+Supervisor backup/restore, addon auto-upgrade, custom-addon or customer-data
+acceptance. The test stops Odoo after initialization and does not verify HTTP or
+complete business workflows; PostgreSQL role privileges have the limitations
+noted above. The real-backup ORM probe remains unconditionally disabled.
+
 The opt-in application test now creates a fixed binary `ir.attachment` linked
 to its synthetic partner. On each ORM read it requires the correct partner
 link, Odoo `file_size`, `checksum`, `store_fname` and raw content, and compares
