@@ -5,6 +5,9 @@ future backup-copy isolation plan are in [PG17_BACKUP_COPY_PLAN.md](PG17_BACKUP_
 The separate, default-disabled durable coordination model is documented in
 [PG17_SYNTHETIC_COORDINATOR.md](PG17_SYNTHETIC_COORDINATOR.md); it performs no
 real migration or Supervisor action and does not enable the addon startup.
+A separate offline external-coordinator design and simulation is in
+[PG17_EXTERNAL_COORDINATOR_DRAFT.md](PG17_EXTERNAL_COORDINATOR_DRAFT.md);
+it does not implement or authorize real service operations.
 The separate experimental ORM read probe and its required isolation are
 documented in [ORM_PROBE.md](ORM_PROBE.md).
 
