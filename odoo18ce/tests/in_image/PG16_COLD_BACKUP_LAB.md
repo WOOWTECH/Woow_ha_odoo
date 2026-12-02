@@ -18,12 +18,23 @@ then it extracts the original archive into a fresh directory, starts that
 PG16 cluster and verifies the rows, sequence, attachment and addon. It stops
 the server and removes its own scratch. Failure to stop is reported; remove
 the isolated container to finish cleanup. No customer paths or command-line
-input paths are accepted by the lab script.
+input paths are accepted by the lab script. It emits fixed stage names, safe
+command exit codes, whether the damaged-start log mentions `pg_control`, and
+`pid_state` (`absent`, `stale`, `present`, or `unknown`), without dumping
+database contents, raw logs or PID values. A stale PID is accepted only when
+its owned regular PID file identifies the exact synthetic cluster and its
+process is absent or a zombie. A live or unreadable PID is not assumed stale.
+Cleanup signals a live process only after checking UID, PostgreSQL executable,
+and working-directory identity and acquiring a Linux pidfd; if verification,
+pidfd support, permission, or termination is unavailable, it preserves the
+scratch and asks for removal of the isolated container. The original failure
+is reported even if cleanup also fails.
 
 The process checks a container marker, `postgres` uid, loopback-only interfaces
 and a separate `/tmp` tmpfs, but these checks are defense in depth, not proof
 that a host or runtime is safe. The container must be given **no host mounts**,
 network access, published ports, service-account credentials or Docker socket.
+Use Docker's default private PID namespace; never use `--pid=host`.
 The script checks a physical PG16 copy, not Odoo startup or PG16→17 migration.
 The archive and the source share one tmpfs: this does not demonstrate a
 separate storage failure domain. The Python archive extractor is only for the
@@ -31,8 +42,10 @@ archive this test generates; it is not safe as a production restore tool.
 
 ## Example on an isolated runner
 
-The previously examined HA Odoo 0.4.2 image ID below contained PG16, but this
-new test has not been run in it. Import that already verified image into the
+The previously examined HA Odoo 0.4.2 image ID below contained PG16. The
+previous revision reached its cold backup preflight in an isolated HAOS test;
+this PID and diagnostics revision has not been executed with real PG16. Import
+that already verified image into the
 isolated runner beforehand; the example does not pull an image. Have this
 checkout and the particular reviewed preflight source available locally on
 the runner. The example copies the committed laboratory preflight from this

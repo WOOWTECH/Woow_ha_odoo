@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import tarfile
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -98,6 +100,130 @@ class ColdLabTests(unittest.TestCase):
                 lab.assert_cold(cluster)
         with patch.object(lab, 'run', return_value='Database cluster state: shut down'):
             lab.assert_cold(cluster)
+
+    def test_pid_file_states_are_fail_closed(self):
+        cluster = self.data / 'postgres'
+        pidfile = cluster / 'postmaster.pid'
+        self.assertEqual(lab.pid_status(cluster), ('absent', None))
+        pidfile.write_text('12345\n%s\n' % cluster)
+        for proc, expected in (('stale', ('stale', None)), ('present', ('present', 12345)),
+                               ('unknown', ('unknown', None))):
+            with self.subTest(proc=proc), patch.object(lab, 'process_status', return_value=proc):
+                self.assertEqual(lab.pid_status(cluster), expected)
+        for bad in ('', '1\n%s\n' % cluster, '12345\n/other\n', 'bad\n%s\n' % cluster):
+            pidfile.write_text(bad)
+            self.assertEqual(lab.pid_status(cluster), ('unknown', None))
+        pidfile.unlink()
+        pidfile.symlink_to('/etc/passwd')
+        self.assertEqual(lab.pid_status(cluster), ('unknown', None))
+
+    def test_zombie_and_missing_processes_are_stale(self):
+        for contents, expected in ((b'123 (synthetic) Z 1 0', 'stale'),
+                                   (b'123 (name with ) chars) S 1 0', 'present'),
+                                   (b'broken', 'unknown')):
+            with self.subTest(expected=expected), patch('builtins.open', return_value=io.BytesIO(contents)):
+                self.assertEqual(lab.process_status(123), expected)
+        with patch('builtins.open', side_effect=FileNotFoundError):
+            self.assertEqual(lab.process_status(123), 'stale')
+        with patch('builtins.open', side_effect=PermissionError):
+            self.assertEqual(lab.process_status(123), 'unknown')
+
+    def test_expected_damaged_start_accepts_stale_pid_only_after_control_evidence(self):
+        cluster = self.data / 'postgres'
+        sock = self.root / 'sock'; sock.mkdir()
+        def fail_start(*_args):
+            (sock / 'postgres.log').write_text('synthetic pg_control error')
+            raise lab.CommandFailure('pg_ctl', 1)
+        for state in ('stale', 'absent'):
+            with self.subTest(state=state), \
+                 patch.object(lab, 'run', side_effect=lab.CommandFailure('pg_controldata', 1)), \
+                 patch.object(lab, 'ctl', side_effect=fail_start), \
+                 patch.object(lab, 'pid_status', return_value=(state, None)), \
+                 redirect_stdout(io.StringIO()):
+                lab.check_damaged_cluster(cluster, sock)
+        with patch.object(lab, 'run', side_effect=lab.CommandFailure('pg_controldata', 1)), \
+             patch.object(lab, 'ctl', side_effect=fail_start), \
+             patch.object(lab, 'pid_status', return_value=('present', 12345)), \
+             redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(lab.LabFailure, 'not safely resolved'):
+                lab.check_damaged_cluster(cluster, sock)
+        with patch.object(lab, 'run', side_effect=lab.CommandFailure('pg_controldata', 1)), \
+             patch.object(lab, 'ctl', side_effect=lab.CommandFailure('pg_ctl', 1)), \
+             redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(lab.LabFailure, 'unconfirmed reason'):
+                lab.check_damaged_cluster(cluster, sock)
+
+    def test_cleanup_never_signals_stale_or_unknown_pid(self):
+        states = [('stale', None), ('absent', None), ('unknown', None), ('absent', None)]
+        with patch.object(lab, 'pid_status', side_effect=states), \
+             patch.object(lab, 'stop_verified_process', side_effect=AssertionError('must not signal')), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertFalse(lab.cleanup_clusters(self.root))
+
+    def test_pidfd_stop_requires_matching_uid_executable_and_cluster(self):
+        cluster = self.data / 'postgres'
+        proc = SimpleNamespace(st_uid=os.geteuid(), st_dev=1, st_ino=1)
+        executable = SimpleNamespace(st_uid=os.geteuid(), st_dev=2, st_ino=2)
+        directory = SimpleNamespace(st_uid=os.geteuid(), st_dev=3, st_ino=3)
+        def fake_stat(path):
+            name = str(path)
+            if name == '/proc/12345': return proc
+            if name in ('/proc/12345/exe', str(lab.BIN / 'postgres')): return executable
+            if name in ('/proc/12345/cwd', str(cluster)): return directory
+            raise AssertionError(name)
+        with patch.object(lab.os, 'pidfd_open', return_value=42, create=True), \
+             patch.object(lab.os, 'close'), patch.object(lab.os, 'stat', side_effect=fake_stat), \
+             patch.object(lab.signal, 'pidfd_send_signal', create=True) as send, \
+             patch.object(lab.select, 'select', return_value=([42], [], [])), \
+             patch.object(lab, 'pid_status', return_value=('stale', None)):
+            self.assertTrue(lab.stop_verified_process(cluster, 12345))
+            send.assert_called_once_with(42, lab.signal.SIGINT, None, 0)
+        other = SimpleNamespace(st_uid=os.geteuid() + 1, st_dev=1, st_ino=1)
+        proc = other
+        with patch.object(lab.os, 'pidfd_open', return_value=42, create=True), \
+             patch.object(lab.os, 'close'), patch.object(lab.os, 'stat', side_effect=fake_stat), \
+             patch.object(lab.signal, 'pidfd_send_signal', create=True) as send:
+            self.assertFalse(lab.stop_verified_process(cluster, 12345))
+            send.assert_not_called()
+
+        for changed_part in ('executable', 'directory'):
+            proc = SimpleNamespace(st_uid=os.geteuid(), st_dev=1, st_ino=1)
+            def mismatch_stat(path):
+                name = str(path)
+                if name == '/proc/12345': return proc
+                if name == '/proc/12345/exe' and changed_part == 'executable':
+                    return SimpleNamespace(st_dev=77, st_ino=77)
+                if name == '/proc/12345/cwd' and changed_part == 'directory':
+                    return SimpleNamespace(st_dev=77, st_ino=77)
+                if name in ('/proc/12345/exe', str(lab.BIN / 'postgres')): return executable
+                if name in ('/proc/12345/cwd', str(cluster)): return directory
+                raise AssertionError(name)
+            with self.subTest(changed_part=changed_part), \
+                 patch.object(lab.os, 'pidfd_open', return_value=42, create=True), \
+                 patch.object(lab.os, 'close'), patch.object(lab.os, 'stat', side_effect=mismatch_stat), \
+                 patch.object(lab.signal, 'pidfd_send_signal', create=True) as send:
+                self.assertFalse(lab.stop_verified_process(cluster, 12345))
+                send.assert_not_called()
+
+    def test_pidfd_wait_timeout_is_not_reported_as_cleanup_success(self):
+        cluster = self.data / 'postgres'
+        item = SimpleNamespace(st_uid=os.geteuid(), st_dev=1, st_ino=1)
+        with patch.object(lab.os, 'pidfd_open', return_value=42, create=True), \
+             patch.object(lab.os, 'close'), patch.object(lab.os, 'stat', return_value=item), \
+             patch.object(lab.signal, 'pidfd_send_signal', create=True), \
+             patch.object(lab.select, 'select', return_value=([], [], [])):
+            self.assertFalse(lab.stop_verified_process(cluster, 12345))
+
+    def test_cleanup_failure_does_not_mask_original_failure(self):
+        work = self.root / 'work'; work.mkdir()
+        errors = io.StringIO()
+        with patch.object(lab, 'require_isolation'), patch.object(lab.tempfile, 'mkdtemp', return_value=str(work)), \
+             patch.object(lab, 'exercise', side_effect=lab.LabFailure('original failure')), \
+             patch.object(lab, 'cleanup_clusters', return_value=False), redirect_stderr(errors):
+            with self.assertRaisesRegex(lab.LabFailure, '^original failure$'):
+                lab.main()
+        self.assertIn('cleanup incomplete', errors.getvalue())
+        self.assertTrue(work.is_dir())
 
 
 if __name__ == '__main__':

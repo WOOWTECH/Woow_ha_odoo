@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import pwd
+import select
 import shutil
 import signal
 import stat
@@ -31,6 +32,17 @@ MAX_MEMBERS = 12000
 
 class LabFailure(Exception):
     pass
+
+
+class CommandFailure(LabFailure):
+    def __init__(self, program, returncode):
+        self.program = program
+        self.returncode = returncode
+        super().__init__('synthetic command %s exited %d' % (program, returncode))
+
+
+def stage(name):
+    print('synthetic stage: ' + name, flush=True)
 
 
 def require_isolation():
@@ -63,7 +75,7 @@ def run(args, *, sql=None, timeout=90):
     result = subprocess.run([str(arg) for arg in args], input=sql, text=True,
                             capture_output=True, timeout=timeout, env=env, cwd='/tmp')
     if result.returncode:
-        raise LabFailure('synthetic command failed: ' + Path(str(args[0])).name)
+        raise CommandFailure(Path(str(args[0])).name, result.returncode)
     return result.stdout.strip()
 
 
@@ -162,6 +174,142 @@ def file_digest(path):
     return digest.hexdigest()
 
 
+def process_status(pid):
+    """A zombie/exited process cannot still be serving the synthetic cluster."""
+    try:
+        with open('/proc/%d/stat' % pid, 'rb') as stream:
+            raw = stream.read(4097)
+        if len(raw) > 4096 or b')' not in raw:
+            return 'unknown'
+        fields = raw.rsplit(b')', 1)[1].split()
+        if not fields or len(fields[0]) != 1:
+            return 'unknown'
+        state = fields[0]
+        if state in (b'Z', b'X', b'x'):
+            return 'stale'
+        if state in (b'R', b'S', b'D', b'T', b't', b'I', b'W', b'P'):
+            return 'present'
+        return 'unknown'
+    except FileNotFoundError:
+        return 'stale'
+    except OSError:
+        return 'unknown'
+
+
+def pid_status(cluster):
+    """Classify only this synthetic cluster's PID file; never signal a PID here."""
+    try:
+        fd = os.open(cluster / 'postmaster.pid', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return 'absent', None
+    except OSError:
+        return 'unknown', None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_size > 4096:
+            return 'unknown', None
+        raw = os.read(fd, 4097)
+        lines = raw.decode('utf-8').splitlines()
+        if len(lines) < 2 or not lines[0].isascii() or not lines[0].isdigit():
+            return 'unknown', None
+        pid = int(lines[0])
+        if pid <= 1 or lines[1] != str(cluster):
+            return 'unknown', None
+    except (OSError, UnicodeError, ValueError):
+        return 'unknown', None
+    finally:
+        os.close(fd)
+    state = process_status(pid)
+    return state, pid if state == 'present' else None
+
+
+def stop_verified_process(cluster, pid):
+    """Signal only a proven same-UID postgres in this data directory via pidfd.
+
+    A pidfd prevents a recycled PID from receiving the signal. On missing kernel
+    support, unreadable process identity, or timeout, preserve the container.
+    """
+    if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+        return False
+    try:
+        fd = os.pidfd_open(pid, 0)
+    except ProcessLookupError:
+        return pid_status(cluster)[0] in ('absent', 'stale')
+    except OSError:
+        return False
+    try:
+        proc = '/proc/%d' % pid
+        owner = os.stat(proc)
+        executable = os.stat(proc + '/exe')
+        postgres = os.stat(BIN / 'postgres')
+        cwd = os.stat(proc + '/cwd')
+        data = os.stat(cluster)
+        if (owner.st_uid != os.geteuid()
+                or (executable.st_dev, executable.st_ino) != (postgres.st_dev, postgres.st_ino)
+                or (cwd.st_dev, cwd.st_ino) != (data.st_dev, data.st_ino)):
+            return False
+        signal.pidfd_send_signal(fd, signal.SIGINT, None, 0)  # PostgreSQL fast shutdown
+        ready, _, _ = select.select([fd], [], [], 30)
+        return bool(ready) and pid_status(cluster)[0] in ('absent', 'stale')
+    except (OSError, ValueError):
+        return False
+    finally:
+        os.close(fd)
+
+
+def cleanup_clusters(root):
+    clean = True
+    for label, cluster in (
+            ('source', root / 'source/data/postgres'),
+            ('source-offline', root / 'source-offline/data/postgres'),
+            ('bad-restore', root / 'bad-restore/data/postgres'),
+            ('restored', root / 'restored/data/postgres')):
+        state, pid = pid_status(cluster)
+        if state == 'stale':
+            print('synthetic cleanup: ' + label + ' stale PID; no process signalled', flush=True)
+        elif state == 'present':
+            if stop_verified_process(cluster, pid):
+                print('synthetic cleanup: ' + label + ' verified postgres stopped', flush=True)
+            else:
+                print('synthetic cleanup: ' + label + ' process not safely stopped; preserve container', file=sys.stderr)
+                clean = False
+        elif state == 'unknown':
+            print('synthetic cleanup: ' + label + ' PID state unknown; preserve container', file=sys.stderr)
+            clean = False
+    return clean
+
+
+def check_damaged_cluster(bad_cluster, sock):
+    stage('damaged-control-inspection')
+    try:
+        run([BIN / 'pg_controldata', bad_cluster])
+    except CommandFailure:
+        pass
+    else:
+        raise LabFailure('damaged PG16 control was not rejected')
+    log = sock / 'postgres.log'
+    log.unlink(missing_ok=True)
+    stage('damaged-cluster-start')
+    try:
+        ctl(bad_cluster, sock, 'start')
+    except CommandFailure as exc:
+        if log.is_file():
+            with log.open('rb') as stream:
+                log_matches = b'pg_control' in stream.read(65536)
+        else:
+            log_matches = False
+        print('synthetic damaged start: pg_ctl_exit=%d pg_control_log=%s' %
+              (exc.returncode, str(bool(log_matches)).lower()), flush=True)
+        if not log_matches:
+            raise LabFailure('damaged cluster failed for an unconfirmed reason') from None
+    else:
+        raise LabFailure('damaged PG16 cluster started')
+    state, _ = pid_status(bad_cluster)
+    print('synthetic damaged start: pid_state=' + state, flush=True)
+    if state not in ('absent', 'stale'):
+        raise LabFailure('damaged cluster process state not safely resolved')
+
+
 def exercise(root):
     source = root / 'source'
     data, share = source / 'data', source / 'share/odoo_addons'
@@ -174,6 +322,7 @@ def exercise(root):
     (filestore / ATTACHMENT).write_bytes(PAYLOAD)
     sock = root / 'socket'; sock.mkdir(mode=0o700)
     cluster = data / 'postgres'
+    stage('initialize-source')
     run([BIN / 'initdb', '-D', cluster, '-U', 'postgres', '--locale=C', '--encoding=UTF8',
          '--auth-local=trust', '--auth-host=reject'])
     ctl(cluster, sock, 'start')
@@ -188,10 +337,14 @@ def exercise(root):
     ''' % (ATTACHMENT[:2], ATTACHMENT, ATTACHMENT, len(PAYLOAD)))
     ctl(cluster, sock, 'stop')
     assert_cold(cluster)
+    stage('cold-backup-preflight')
     backup_path = make_archive(data, share, root)
     preflight = load_preflight()
-    with backup_path.open('rb') as stream:
-        preflight.verify_archive(stream, backup_path.stat().st_size, SLUG, data, share, BACKUP)
+    try:
+        with backup_path.open('rb') as stream:
+            preflight.verify_archive(stream, backup_path.stat().st_size, SLUG, data, share, BACKUP)
+    except Exception as exc:
+        raise LabFailure('preflight failed (' + type(exc).__name__ + ')') from None
     print('cold backup matched source preflight: PASS', flush=True)
 
     offline = root / 'source-offline'
@@ -199,36 +352,23 @@ def exercise(root):
     if source.exists():
         raise LabFailure('source path unexpectedly present')
     original_hash = file_digest(backup_path)
+    stage('extract-damaged-copy')
     bad = root / 'bad-restore'; bad.mkdir(mode=0o700)
     extract_generated(backup_path, bad)
     bad_cluster = bad / 'data/postgres'
     (bad_cluster / 'global/pg_control').write_bytes(b'invalid synthetic control')
-    try:
-        run([BIN / 'pg_controldata', bad_cluster])
-    except LabFailure:
-        pass
-    else:
-        raise LabFailure('damaged PG16 control was not rejected')
-    log = sock / 'postgres.log'
-    log.unlink(missing_ok=True)
-    try:
-        ctl(bad_cluster, sock, 'start')
-    except LabFailure:
-        if not log.is_file() or 'pg_control' not in log.read_text(errors='replace'):
-            raise LabFailure('damaged cluster failed for an unconfirmed reason') from None
-    else:
-        raise LabFailure('damaged PG16 cluster started')
-    if (bad_cluster / 'postmaster.pid').exists():
-        raise LabFailure('damaged cluster may still be running')
+    check_damaged_cluster(bad_cluster, sock)
     shutil.rmtree(bad)
     if file_digest(backup_path) != original_hash:
         raise LabFailure('backup changed during failed restore')
     assert_cold(offline / 'data/postgres')
     print('damaged control rejected; source and backup retained: PASS', flush=True)
+    stage('extract-valid-copy')
     restored = root / 'restored'; restored.mkdir(mode=0o700)
     extract_generated(backup_path, restored)
     restored_cluster = restored / 'data/postgres'
     assert_cold(restored_cluster)
+    stage('start-valid-copy')
     ctl(restored_cluster, sock, 'start')
     if psql(sock, 'synthetic_restore', 'SELECT id, value FROM marker ORDER BY id;') != '1|synthetic alpha\n2|synthetic beta':
         raise LabFailure('restored rows mismatch')
@@ -250,23 +390,15 @@ def main():
     require_isolation()
     root = Path(tempfile.mkdtemp(prefix='pg16-synthetic-', dir='/tmp'))
     os.chmod(root, 0o700)
-    clean = True
     try:
         exercise(root)
     finally:
-        # Stop only the two fixed locations created by this invocation.
-        for cluster in (root / 'source/data/postgres', root / 'source-offline/data/postgres',
-                        root / 'bad-restore/data/postgres', root / 'restored/data/postgres'):
-            if (cluster / 'postmaster.pid').exists():
-                try:
-                    ctl(cluster, root / 'socket', 'stop')
-                except (LabFailure, OSError, subprocess.TimeoutExpired):
-                    clean = False
+        clean = cleanup_clusters(root)
         if clean:
             shutil.rmtree(root)
             print('synthetic scratch removed: PASS', flush=True)
         else:
-            print('synthetic postgres stop failed; remove the isolated container', file=sys.stderr)
+            print('synthetic cleanup incomplete; remove the isolated container', file=sys.stderr)
     if not clean:
         raise LabFailure('cleanup incomplete')
 
@@ -278,5 +410,6 @@ if __name__ == '__main__':
     try:
         main()
     except (LabFailure, OSError, ValueError, tarfile.TarError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
-        print('synthetic PG16 lab failed: ' + type(exc).__name__, file=sys.stderr)
+        reason = str(exc) if isinstance(exc, LabFailure) else type(exc).__name__
+        print('synthetic PG16 lab failed: ' + reason, file=sys.stderr)
         sys.exit(1)
