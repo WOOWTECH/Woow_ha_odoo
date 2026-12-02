@@ -198,3 +198,13 @@ overlay with synthetic data after manual migration. It does **not** validate
 the complete candidate image, a 0.4.13-to-17 upgrade, automatic migration,
 independent backup, failure recovery, external writers, customer addons, ARM,
 or production release readiness. The existing production addon was not touched.
+
+The operator then simulated the restore-ownership problem on this **test-only
+PG17 copy**: after verifying the addon was stopped, the cluster was PG17 and
+had no postmaster PID or init marker, its files were assigned to root. On
+Supervisor start, the draft initialization script repaired the cluster root
+and contents to postgres UID/GID 100:102. The addon became healthy, and the
+same Odoo ORM test re-read the written comment and attachment successfully.
+The addon was stopped again. This tests the draft initialization script against
+a simulated ownership change; it is not a native Supervisor PG17 restore nor
+an end-to-end automatic PG16 upgrade or a test of the full release image.
