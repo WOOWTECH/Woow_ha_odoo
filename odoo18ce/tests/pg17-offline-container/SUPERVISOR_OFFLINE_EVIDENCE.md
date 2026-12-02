@@ -54,3 +54,12 @@ The guest root filesystem had 24.3 GiB free. The separately prepared 8 GiB
 synthetic image PVC contained a 782 MiB `disk.img`; its contents and identity
 were not established by this check and it was not attached to the VM. The
 temporary read-only PVC inspection pod was removed.
+
+In a later stop-before-backup investigation, the same synthetic addon was
+stopped using Supervisor and the command reported success. Supervisor then
+reported `state: error`, and the addon container was no longer present. The
+Supervisor log reported that this old fixture did not handle SIGTERM and had
+exit code 143. The planned subsequent backup was **not submitted**; no
+conclusion can be drawn about cold backup behavior for an already-stopped
+Odoo addon. The synthetic addon was left stopped for investigation and the
+existing backup retained. This is not an observation of the real Odoo addon.
