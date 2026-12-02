@@ -161,3 +161,40 @@ using synthetic Odoo 0.4.2 data, followed by an Odoo ORM read. It does not
 prove automatic addon upgrade, Supervisor-driven migration, rollback after
 target writes, live or customer data safety, Odoo 0.4.13, all addons or ARM.
 The archived backups and test copy remain in one VM storage failure domain.
+
+### Supervisor starts migrated PG17 synthetic Odoo (2026-12-03)
+
+In the same isolated HAOS 18.4 VM, a **test-only overlay image** was built
+offline from the 0.4.2 image above plus the staged PG17.12 binaries and the
+draft branch's PostgreSQL initialization, service and layout-guard scripts.
+It is not the full draft image or a released addon. The overlay archive's
+source scripts had SHA-256
+`ee59857a0a2c2765fb73755d041ac78b7e50be10cc061f310d267c4925482d8e`;
+the resulting image ID was
+`sha256:383fd7b3fb90408ee2f3d8ebbcad862a53a849d4605b979013c5fa4809c904c7`.
+A separate local addon `local_pg17_odoo_17lab92de` and loopback-only registry
+were created in that disposable VM; no existing addon was overwritten. Its
+data were copies of the synthetic Supervisor-restored source and migrated
+PG17 cluster above; the PG16 source, migration target and backup were retained.
+The test addon's randomly generated credentials were confined to the VM.
+
+Supervisor started the test addon, which became healthy, and `SHOW
+server_version` returned 17.12. Odoo ORM read the expected synthetic contact
+and real attachment. The test wrote a synthetic contact comment, restarted
+the addon through Supervisor, and checked the same contact, persisted comment
+and attachment with Odoo ORM; the verification exited 0. The first assertion
+incorrectly expected plain text although Odoo stored the HTML field as
+`<p>...</p>`; querying the synthetic row and correcting the expected format
+made the independent verification pass. Both original native backup copies
+retained SHA-256 `97f6e66a1c405c0ed91da7e7e30bc4f00ff527e35e173222a9036b5702dc3a46`.
+The two synthetic addons and temporary registry were then stopped; test data
+and images were retained. Supervisor ignored-job conditions were reset to `[]`.
+The VM had 12.4 GiB free; both archive copies still occupy the same fault
+domain. PG17 accepted a write, so its old PG16 counterpart is stale and must
+not be treated as an automatic rollback target.
+
+This proves startup and restart for an isolated, manually assembled 0.4.2
+overlay with synthetic data after manual migration. It does **not** validate
+the complete candidate image, a 0.4.13-to-17 upgrade, automatic migration,
+independent backup, failure recovery, external writers, customer addons, ARM,
+or production release readiness. The existing production addon was not touched.
