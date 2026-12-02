@@ -1,6 +1,6 @@
 # Synthetic PG16 cold-backup restore lab
 
-**Draft; real-PG execution has not been performed for this version.** Run only on
+**Laboratory draft.** Run only on
 a separate disposable container host with sufficient free memory and disk. Do
 not run it on the resource-constrained shared host or against any real data.
 Do not mount data, credentials, sockets, or the host filesystem into the
@@ -42,30 +42,17 @@ archive this test generates; it is not safe as a production restore tool.
 
 ## Example on an isolated runner
 
-The previously examined HA Odoo 0.4.2 image ID below contained PG16. The
-previous revision reached its cold backup preflight in an isolated HAOS test;
-this PID and diagnostics revision has not been executed with real PG16. Import
-that already verified image into the
-isolated runner beforehand; the example does not pull an image. Have this
-checkout and the particular reviewed preflight source available locally on
-the runner. The example copies the committed laboratory preflight from this
-branch. To assess the newer #337 preflight, separately copy its reviewed exact
-`rootfs/usr/local/lib/pg17_backup_preflight.py` instead and retain its SHA-256;
-that file was uncommitted in the locally observed #337 worktree and is not
-included in this branch. Never copy or invoke its Supervisor `main` here.
-The observed uncommitted file had SHA-256
-`ad551598490a433904a5f54f3529ea20ec4fdb4df57123759d8e209b1b928bc4`;
-the other worktree can change independently, so verify the hash again before
-using it. Its observed `verify_archive` permits a missing share source and
-does not itself require `pg_control` or reject backup-excluded paths inside
-the cluster. This lab's valid synthetic input cannot demonstrate those cases
-safe; the diagnostic must not be used to authorize a migration.
+The HA Odoo 0.4.2 image ID below contains PG16. Import that already verified
+image into the isolated runner beforehand; the example does not pull an image.
+Have this checkout and the reviewed laboratory preflight and its two imports
+available locally. Never invoke the preflight's Supervisor `main` here. This
+lab's valid synthetic input cannot establish that other backup shapes are safe;
+the diagnostic must not be used to authorize a migration.
 
 ```bash
 set -eu
 cd /path/to/ha-odoo-pg16-cold-restore-20261202
 image='sha256:8cc89a1e86186c7175095b1002803fa1eba9c65e450833fa3330cd90c9456da4'
-preflight='odoo18ce/tools/pg17_backup_preflight.py'
 
 # Refuse images that declare volumes: the test must have no data mounts.
 volumes="$(docker image inspect "$image" --format '{{json .Config.Volumes}}')"
@@ -79,10 +66,11 @@ container_id="$(docker create --pull=never --network none --read-only \
   --entrypoint /bin/sh "$image" -c 'exec sleep 600')"
 trap 'docker rm -f -v "$container_id" >/dev/null 2>&1 || true' EXIT
 docker start "$container_id" >/dev/null
-docker cp odoo18ce/tests/in_image/pg16_cold_backup_lab.py \
-  "$container_id:/tmp/pg16_cold_backup_lab.py"
-docker cp "$preflight" "$container_id:/tmp/pg17_backup_preflight.py"
+tar -cf - -C odoo18ce/tests/in_image pg16_cold_backup_lab.py \
+  -C ../../tools pg17_backup_preflight.py pg17_cutover_candidate.py pg17_lab_quiesce.py \
+  | docker exec -i --user postgres "$container_id" tar -xf - -C /tmp
 timeout 300s docker exec --user postgres \
+  --env PYTHONDONTWRITEBYTECODE=1 \
   --env PG16_SYNTHETIC_LAB=synthetic-pg16-cold-restore-only \
   "$container_id" python3 /tmp/pg16_cold_backup_lab.py
 docker rm -f -v "$container_id" >/dev/null
@@ -96,6 +84,21 @@ When the script runs, record its `preflight_sha256`, image identity, exit code,
 four PASS lines and cleanup check. A `timeout` or a container crash is a
 failure, not a passed test. The image's `postgres` user, Python version and
 the PG16 binary paths must be checked if a different image is used.
+
+## HAOS synthetic execution, 2026-12-02
+
+The revised test ran with real PG16.15 on the image above, in a disposable
+HAOS container with no network or bind mounts, a read-only root, private tmpfs,
+1.5 GiB memory, one CPU and 128 PIDs. The copied preflight SHA-256 was
+`d8f3909f2e2ba75f78f9aabfbe24c292a7a0bf552ba797f610ba9a5140eafd0d`.
+The backup/source comparison, damaged-control refusal, intact source and
+archive, restored PG16 rows/sequence/attachment/addon and scratch removal all
+passed; the command exited 0. The damaged startup left a stale PID, explaining
+the previous revision's refusal. This classification applies to this test run.
+The test container was independently verified absent; the existing Odoo
+container remained running with its original
+`2026-11-24T09:06:05.471914003Z` start time. No customer data or actual
+Supervisor backup or restore was used.
 
 ## Lightweight tests without PostgreSQL
 
