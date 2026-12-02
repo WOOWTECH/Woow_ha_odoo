@@ -87,6 +87,48 @@ startup integration. It is not evidence that the addon's current Supervisor
 role permits these calls. The predecessor's automatic startup diagnostic was
 not adopted.
 
+### Reproducible synthetic restore evidence
+
+`tests/test_pg17_synthetic_restore_evidence.py` creates a tiny **simulated**
+application with a SQLite database (not PostgreSQL), an Odoo-shaped attachment
+reference and file, and local/shared addon manifests. It creates a separate
+Supervisor-style archive copy, runs the existing archive preflight, then removes
+the original source paths from view before extracting into disposable scratch.
+It opens the restored SQLite database read-only, reads expected rows, checks an
+attachment against its database reference, and checks a synthetic addon
+dependency without executing addon code. The archive copy and scratch happen on
+the same test filesystem; this tests pathname independence, not independent
+storage failure domains. No real backup, PG16, Odoo or Supervisor is used.
+
+The negative cases show why the comparison alone is insufficient: the archive
+can exactly match an internally inconsistent source while its simulated database,
+rows, attachment or addon dependency cannot be used. Truncated or missing archive
+and injected EIO/ENOSPC restore-write failures are also refused; partial
+synthetic scratch is removed while the source, backup (when present) and
+unrelated sentinel remain.
+The local extractor is test-only, not an archive restore implementation for real
+inputs. These checks cannot establish PostgreSQL physical integrity, clean stop,
+source/filestore consistency, HA ownership repair, encrypted backup handling,
+retention, independent storage, or a restore by Supervisor. The real restore and
+Odoo/PG16 startup remain mandatory acceptance work and were not run here.
+
+Audit boundaries: the direct archive comparison checks `PG_VERSION` and the
+presence of `pg_control`, but does not run `pg_controldata` or verify a clean
+shutdown; its stopped-writers confirmation is an operator assertion. The
+separate Supervisor discovery helper uses `pg_controldata`, but its API access
+is not integrated and has only local-stub tests. The addon also maps
+`app_config:rw` in addition to `share:rw`; the preflight compares `/data` and
+`share/odoo_addons` only, not that mapped config tree or other external
+dependencies. The exact backup scope and whether those paths are needed must be
+established independently. The preflight refuses encrypted backups, so it does
+not validate the encrypted backup needed for sensitive data.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider -q \
+  odoo18ce/tests/test_pg17_backup_preflight.py \
+  odoo18ce/tests/test_pg17_synthetic_restore_evidence.py
+```
+
 Supervisor's [backup implementation](https://github.com/home-assistant/supervisor/blob/main/supervisor/backups/backup.py)
 currently uses nested app/share archives and excludes mounted network paths
 from the share folder. Its [API](https://github.com/home-assistant/supervisor/blob/main/supervisor/api/backups.py)
