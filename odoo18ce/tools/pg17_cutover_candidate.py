@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -43,6 +44,50 @@ def control_hash(path):
     return hashlib.sha256(control.read_bytes()).hexdigest()
 
 
+def tree_hash(root):
+    """Fingerprint stopped cluster contents; concurrent writers remain forbidden."""
+    result = hashlib.sha256()
+
+    def add(value):
+        result.update(len(value).to_bytes(8, 'big'))
+        result.update(value)
+
+    def stable(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns)
+
+    def visit(path, relative):
+        before = path.lstat()
+        add(os.fsencode(relative))
+        add(str(stat.S_IMODE(before.st_mode)).encode('ascii'))
+        if stat.S_ISDIR(before.st_mode):
+            add(b'directory')
+            for child in sorted(path.iterdir(), key=lambda p: os.fsencode(p.name)):
+                visit(child, relative / child.name)
+            if stable(path.lstat()) != stable(before):
+                raise Refused('cluster changed during content inspection')
+        elif stat.S_ISREG(before.st_mode):
+            add(b'file')
+            add(str(before.st_size).encode('ascii'))
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                if stable(os.fstat(stream.fileno())) != stable(before):
+                    raise Refused('cluster changed during content inspection')
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                    digest.update(chunk)
+                if stable(os.fstat(stream.fileno())) != stable(before):
+                    raise Refused('cluster changed during content inspection')
+            if stable(path.lstat()) != stable(before):
+                raise Refused('cluster changed during content inspection')
+            add(digest.digest())
+        else:
+            raise Refused('cluster contains a link or unsupported special file')
+
+    visit(root, Path('.'))
+    return result.hexdigest()
+
+
 def fingerprint(path, major, bindir):
     if not real_dir(path):
         raise Refused(f'cluster is missing or linked: {path.name}')
@@ -67,7 +112,11 @@ def fingerprint(path, major, bindir):
     identity = values.get('Database system identifier', '').strip()
     if state != 'shut down' or not identity.isdigit() or control_hash(path) != before:
         raise Refused(f'cluster is not cleanly stopped or changed during inspection: {path.name}')
-    return {'major': major, 'system_id': identity, 'control_sha256': before}
+    content = tree_hash(path)
+    if present(path / 'postmaster.pid') or control_hash(path) != before:
+        raise Refused(f'cluster changed during content inspection: {path.name}')
+    return {'major': major, 'system_id': identity, 'control_sha256': before,
+            'tree_sha256': content}
 
 
 def no_replace_rename(source, target):
@@ -91,16 +140,17 @@ def journal_load(marker):
         raise Refused('migration journal is missing or incomplete; preserve all directories for manual investigation')
     try:
         obj = json.loads(state.read_text())
-        if set(obj) != {'format', 'source', 'target'} or obj['format'] != 1:
+        if set(obj) != {'format', 'source', 'target'} or obj['format'] != 2:
             raise ValueError()
         for name, major in (('source', 16), ('target', 17)):
             item = obj[name]
-            if set(item) != {'major', 'system_id', 'control_sha256'} or item['major'] != major:
+            if set(item) != {'major', 'system_id', 'control_sha256', 'tree_sha256'} or item['major'] != major:
                 raise ValueError()
             if not isinstance(item['system_id'], str) or not item['system_id'].isdigit():
                 raise ValueError()
-            if len(item['control_sha256']) != 64 or any(c not in '0123456789abcdef' for c in item['control_sha256']):
-                raise ValueError()
+            for field in ('control_sha256', 'tree_sha256'):
+                if not isinstance(item[field], str) or len(item[field]) != 64 or any(c not in '0123456789abcdef' for c in item[field]):
+                    raise ValueError()
         return obj
     except (ValueError, TypeError, KeyError, json.JSONDecodeError):
         raise Refused('invalid migration journal; preserve all directories for manual investigation')
@@ -120,7 +170,7 @@ def identify(data, state, bins):
         raise Refused('ambiguous directory layout; no recovery attempted')
     phase, source, target = layouts[layout]
     if fingerprint(source, 16, bins[16]) != state['source'] or fingerprint(target, 17, bins[17]) != state['target']:
-        raise Refused('cluster identity or control data changed; no recovery attempted')
+        raise Refused('cluster identity or contents changed; no recovery attempted')
     return phase
 
 
@@ -142,12 +192,14 @@ def run(args):
     fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if present(data / 'postgres-init-in-progress'):
+            raise Refused('interrupted initialization requires manual investigation')
         if args.action == 'begin':
             if not (args.confirm_backup and args.confirm_data and args.confirm_isolation):
                 raise Refused('begin requires all three explicit confirmations')
             if present(marker) or present(old) or present(data / 'postgres16-backup'):
                 raise Refused('migration marker or preserved directory already exists')
-            state = {'format': 1, 'source': fingerprint(active, 16, bins[16]),
+            state = {'format': 2, 'source': fingerprint(active, 16, bins[16]),
                      'target': fingerprint(staging, 17, bins[17])}
             if state['source']['system_id'] == state['target']['system_id']:
                 raise Refused('source and target identity unexpectedly match')

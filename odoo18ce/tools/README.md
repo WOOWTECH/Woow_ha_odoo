@@ -57,14 +57,23 @@ does not perform the logical migration or validate its result.
 fsync after each move. The startup gate blocks while the journal exists.
 After interruption, `resume` completes the moves and `rollback` restores
 PG16 while retaining PG17 in staging. An incomplete or corrupt journal,
-unexpected layout, active PID, unclean shutdown, external WAL/tablespaces,
-or changed cluster identity/control file stops recovery without deletion.
+unexpected layout, interrupted initialization, active PID, unclean shutdown,
+external WAL/tablespaces, links or special files anywhere in a cluster, or
+changed cluster identity or contents stops recovery without deletion. Each
+inspection reads and hashes every regular file in both clusters, including
+WAL, and records paths and permission bits; this may take substantial time
+and I/O. It compares the result at each recovery step, and refuses changes
+even if `pg_control` is unchanged. Format 2 journals contain these hashes;
+older format 1 journals cannot be resumed with this version and must be
+preserved for manual investigation.
 An incomplete journal created before `state.json` is durable requires manual
 investigation. The guard also blocks the retained staging directory after a
 rollback. `finish` removes the journal only in the switched layout and with
 all three attestations repeated; after that, this tool refuses rollback.
-Once PG17 has accepted writes the retained PG16 directory is stale. A control
-file hash is not proof that application data was unchanged, and the flock
+Once PG17 has accepted writes the retained PG16 directory is stale. A cluster
+tree hash is not proof of a valid or consistent migration, nor does it cover
+Odoo filestore/addons outside the clusters. It cannot exclude a concurrent
+writer or changes made and undone between inspections, and the flock
 only coordinates cooperating invocations; all writers and services must stay
 isolated until the operator finishes. Neither the journal nor a second
 directory is a backup. The journal and rename durability depend on filesystem

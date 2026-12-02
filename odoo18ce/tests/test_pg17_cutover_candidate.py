@@ -1,7 +1,11 @@
 """Crash recovery tests exercise actual fsync and atomic directory renames."""
 import importlib.util
+import json
 from argparse import Namespace
 from pathlib import Path
+import signal
+import subprocess
+import sys
 
 import pytest
 
@@ -91,6 +95,119 @@ def test_changed_control_file_forbids_rollback_and_finish(setup_cutover):
     assert (data / 'postgres-migration/state.json').exists()
     assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
     assert (data / 'postgres/payload').read_text() == 'preserve 17'
+
+
+@pytest.mark.parametrize('cluster', ['postgres', 'postgres16-preserved'])
+@pytest.mark.parametrize('change', ['modify', 'add', 'delete', 'mode'])
+def test_changed_non_control_files_block_all_recovery(setup_cutover, cluster, change):
+    data, args = setup_cutover
+    cutover.run(args('begin'))
+    payload = data / cluster / 'payload'
+    if change == 'modify':
+        payload.write_text('changed')
+    elif change == 'add':
+        (data / cluster / 'extra').write_text('new')
+    elif change == 'delete':
+        payload.unlink()
+    else:
+        payload.chmod(0o600)
+    for action in ('rollback', 'resume', 'finish'):
+        with pytest.raises(cutover.Refused, match='contents changed'):
+            cutover.run(args(action))
+    assert (data / 'postgres-migration/state.json').exists()
+    assert (data / 'postgres').is_dir()
+    assert (data / 'postgres16-preserved').is_dir()
+
+
+@pytest.mark.parametrize('kind', ['directory', 'dangling-link'])
+@pytest.mark.parametrize('action', ['begin', 'resume', 'rollback', 'finish'])
+def test_interrupted_initialization_blocks_all_cutover_actions(setup_cutover, kind, action):
+    data, args = setup_cutover
+    if action != 'begin':
+        cutover.run(args('begin'))
+    marker = data / 'postgres-init-in-progress'
+    marker.mkdir() if kind == 'directory' else marker.symlink_to(data / 'missing')
+    with pytest.raises(cutover.Refused, match='interrupted initialization'):
+        cutover.run(args(action))
+    assert (data / ('postgres' if action == 'begin' else 'postgres16-preserved') / 'payload').read_text() == 'preserve 16'
+    if action != 'begin':
+        assert (data / 'postgres-migration/state.json').exists()
+
+
+def test_cluster_links_are_rejected_before_journal_creation(setup_cutover):
+    data, args = setup_cutover
+    (data / 'postgres/base/link').symlink_to('/tmp')
+    with pytest.raises(cutover.Refused, match='link or unsupported'):
+        cutover.run(args('begin'))
+    assert not (data / 'postgres-migration').exists()
+
+
+def test_change_after_first_rename_stops_before_second_move(setup_cutover, monkeypatch):
+    data, args = setup_cutover
+    real = cutover.no_replace_rename
+    def mutate_after_rename(source, target):
+        real(source, target)
+        (target / 'payload').write_text('unexpected write')
+    monkeypatch.setattr(cutover, 'no_replace_rename', mutate_after_rename)
+    with pytest.raises(cutover.Refused, match='contents changed'):
+        cutover.run(args('begin'))
+    assert not (data / 'postgres').exists()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'unexpected write'
+    assert (data / 'postgres17-staging/payload').read_text() == 'preserve 17'
+    assert (data / 'postgres-migration/state.json').exists()
+
+
+def test_old_journal_format_is_preserved_and_refused(setup_cutover):
+    data, args = setup_cutover
+    cutover.run(args('begin'))
+    journal = data / 'postgres-migration/state.json'
+    state = json.loads(journal.read_text())
+    state['format'] = 1
+    for item in ('source', 'target'):
+        del state[item]['tree_sha256']
+    journal.write_text(json.dumps(state))
+    for action in ('resume', 'rollback', 'finish'):
+        with pytest.raises(cutover.Refused, match='invalid migration journal'):
+            cutover.run(args(action))
+    assert journal.exists()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres/payload').read_text() == 'preserve 17'
+
+
+@pytest.mark.parametrize('interrupt_after', [1, 2])
+def test_process_killed_after_rename_leaves_startup_blocked_and_can_roll_back(setup_cutover, interrupt_after):
+    data, args = setup_cutover
+    script = '''
+import importlib.util, os, signal, sys
+from argparse import Namespace
+spec = importlib.util.spec_from_file_location('cutover', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+real = module.no_replace_rename
+count = 0
+def kill_after_rename(source, target):
+    global count
+    real(source, target)
+    count += 1
+    if count == int(sys.argv[5]):
+        os.kill(os.getpid(), signal.SIGKILL)
+module.no_replace_rename = kill_after_rename
+module.run(Namespace(data_dir=sys.argv[2], pg16_bin=sys.argv[3], pg17_bin=sys.argv[4],
+    action='begin', confirm_backup=True, confirm_data=True, confirm_isolation=True))
+'''
+    opts = args('begin')
+    proc = subprocess.run([sys.executable, '-c', script, str(ROOT / 'tools/pg17_cutover_candidate.py'),
+                           str(data), opts.pg16_bin, opts.pg17_bin, str(interrupt_after)])
+    assert proc.returncode == -signal.SIGKILL
+    gate = ROOT / 'rootfs/usr/local/lib/postgres-layout.sh'
+    for mode in ('init', 'run'):
+        result = subprocess.run(['bash', str(gate), str(data), mode], capture_output=True)
+        assert result.returncode != 0
+        assert b'migration is incomplete' in result.stderr
+    cutover.run(args('rollback'))
+    assert (data / 'postgres/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres17-staging/payload').read_text() == 'preserve 17'
+    assert subprocess.run(['bash', str(gate), str(data), 'run'], capture_output=True).returncode != 0
 
 
 @pytest.mark.parametrize('interrupt_after', [1, 2])
