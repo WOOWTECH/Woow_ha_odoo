@@ -76,4 +76,51 @@ The OCI image config digest matches the previously tested local Odoo image
 `sha256:8cc89a1e86186c7175095b1002803fa1eba9c65e450833fa3330cd90c9456da4`;
 its labels identify Odoo 0.4.2 and Linux amd64. Blob digests were checked.
 The preparation provenance and every image layer's contents have not been
-independently verified; the archive has not been loaded into the guest.
+independently verified; at that point the archive had not been loaded into the guest.
+
+### Real Odoo on a synthetic Supervisor fixture (2026-12-02)
+
+In the same isolated VM, the team made a separate 2 GiB test PVC containing
+the previously described 819,536,986-byte compressed image archive. Hotplug
+dry-run was refused because the cluster feature gate was disabled; the test
+VM was stopped and a read-only virtio disk was attached instead. In the guest
+the disk serial matched, `/sys/block/vdb/ro` was `1`, and the SHA-256 of the
+archive bytes matched `d823d284424105729295c77306003ee8482534a2295665c727c1baa560c25f9c`.
+Docker loaded an image with ID `sha256:7ed4cf2b0324064a21dbdfb22d3e43383fcbc7b7949b654e102705b39e551706`;
+although that ID differs from the source image ID, all seven RootFS diff IDs
+matched and Docker's JSON `Config` SHA-256 matched
+`a41bd1236e8d809db294b34e7c115c8d58845ad4e2de2e5111edb4ba6ea3ae53`.
+The image reported PostgreSQL 16.15. A loopback-only test registry and a
+local addon definition based on upstream 0.4.2 were used. Supervisor install
+temporarily ignored `internet_host` in this offline VM; job conditions were
+reset. No real application, backup or credentials were used.
+
+The new `local_pg17_odoo_042` addon became healthy. A newly created
+`pg17_synthetic` database was initialized with real Odoo 18 base, one ORM
+partner and one real ORM filestore attachment. Synthetic markers were also
+created in the mapped share and app configuration. After stopping the addon,
+PG16 `pg_controldata` reported `shut down`. Supervisor backup `9c7c8229`
+selected the addon and `share`; job `00aad2d363f44f19a20f91a6d263edcd`
+and its children completed with no errors, and the addon remained stopped.
+The 14,233,600-byte archive and a separate copy both had SHA-256
+`97f6e66a1c405c0ed91da7e7e30bc4f00ff527e35e173222a9036b5702dc3a46`.
+Both copies are on the same VM disk and are **not** independent storage.
+
+The test then started Odoo, changed the synthetic partner, attachment and
+both markers, stopped the addon, and submitted a Supervisor partial restore
+selecting the addon and share. In this offline VM `internet_host` and
+`internet_system` were temporarily ignored and then reset. Restore job
+`31f6805f2fed4ea3a683af67d3394d22` and all children completed without
+errors; Supervisor configuration was also restored. The share and addon
+configuration markers matched their pre-backup hashes.
+
+**Important failure:** Supervisor restored the PG16 files as root. Odoo 0.4.2
+then failed to start with permission denied on `postmaster.pid`. Only in the
+synthetic test VM, the cluster ownership was manually repaired to its
+postgres UID/GID and mode 0700. Odoo then became healthy, and its ORM read
+the original partner and attachment bytes successfully. Thus the native
+backup/restore and synthetic data were validated, but 0.4.2 did **not**
+automatically recover after native restore. This did not test Odoo 0.4.13,
+automatic PG17 upgrade, truly independent storage, customer modules/data,
+failure injection during restore, or restoration on a second VM. Do not use
+this evidence to authorize a real upgrade.
