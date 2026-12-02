@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.14 — 2026-12-03
 
 The PostgreSQL 17 transition is **incomplete and must not be released**.
 Fresh installations use PG17; existing PG16 data is blocked before any
