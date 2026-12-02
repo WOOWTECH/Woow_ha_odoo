@@ -2,6 +2,8 @@
 
 Artifact provenance, reproducible synthetic PG17 checks, and the proposed
 future backup-copy isolation plan are in [PG17_BACKUP_COPY_PLAN.md](PG17_BACKUP_COPY_PLAN.md).
+The separate experimental ORM read probe and its required isolation are
+documented in [ORM_PROBE.md](ORM_PROBE.md).
 
 The draft addon starts PG17 only for new or existing PG17 clusters. It fails
 closed on PG16 and known migration remnants; this helper is not wired into
