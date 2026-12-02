@@ -104,6 +104,8 @@ controller 再核對自身與 target 的精確 local slug、名稱、版本、st
 
 它必須取得新 slug、job id，立即寫入並同步 `backup-receipt.json`，確認 job 與子 job 已完成且無錯誤，備份 info 僅含 target、無 Core／folder／額外 repo，再確認 target 重啟日誌。重啟日誌只能證明兩次查詢之間發生重啟，須配合無其他操作者及實機 job 證據判讀，不能單獨證明重啟由備份引起。成功印 `SYNTHETIC_BACKUP_JOB_OK` 並保存 `backup-evidence.json`；這仍不是 restore 驗證，也未檢查 inner tar。Supervisor 可能在 archive 中有版本相關 metadata，不能假定天然無敏感內容。發生 timeout、進程死亡、未知 job、API 差異、失敗或條件不符時保留 intent／receipt／證據，**不重試、不刪除、不還原**。若在 receipt 同步前中斷，即使備份可能已完成也不一定有 slug 或 job id，須由操作方只讀調查。
 
+工作樹檢查要求根節點的 UUID、工作名稱和 backup slug 與 receipt 相符；每個節點都必須有唯一的 32 位小寫十六進位 UUID、`done: true`、整數 `progress: 100`、空 `errors` 和明確的 `child_jobs` 陣列。樹最多 1024 個節點、深度最多 32，缺欄位、型別不符、循環、重複或超限都停止。這些嚴格格式目前由合成測試覆蓋，尚未確認每個目標 Supervisor 版本都以此格式回報子工作；不相容即停止，不放寬條件繼續。即使檢查通過，也只能說收到的樹符合條件，不能證明 Supervisor 沒有遺漏子工作、備份涵蓋所有依賴或可還原，更不能證明冷備份期間全部寫入者持續受控。此 lab controller 不在正式 add-on 中，也不能授權真實升級。
+
 ## 安全清理
 
 成功後先從 console 收集並私下核對 controller 的 nonce、確切 target、backup slug、job id、版本及成功證據；不得輸出或保存 Supervisor token。最安全的清理是由操作方銷毀這台**確認專屬且可丟棄**的 VM。若 VM 必須保留，須逐項核對此 nonce 的 addon、backup 及 image 實際來源與 job 狀態，再由操作方使用該版 `ha addons --help`／`ha backups --help` 的精確單項操作；任何身份不確定均停止，無批次刪除。registry 可在核對名稱後僅停止／移除本次容器：

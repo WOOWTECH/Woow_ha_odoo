@@ -62,15 +62,29 @@ def persist_new(root, filename, value):
 
 
 def job_ok(job, job_id, backup_slug):
+    # This is a bounded, fail-closed check of a single observed job tree, not
+    # proof that Supervisor returned every child or that the backup restores.
+    require(isinstance(job_id, str) and re.fullmatch(r'[0-9a-f]{32}', job_id) is not None
+            and isinstance(backup_slug, str) and re.fullmatch(r'[0-9a-f]{8}', backup_slug) is not None)
     require(isinstance(job, dict) and job.get('uuid') == job_id
             and job.get('name') == 'backup_manager_partial_backup'
             and job.get('reference') == backup_slug)
-    stack = [job]
+    stack = [(job, 0)]
+    seen = set()
     while stack:
-        item = stack.pop()
+        item, depth = stack.pop()
+        require(len(seen) < 1024 and depth <= 32)
         require(isinstance(item, dict) and item.get('done') is True
-                and item.get('errors') == [] and isinstance(item.get('child_jobs'), list))
-        stack.extend(item['child_jobs'])
+                and type(item.get('progress')) is int and item['progress'] == 100
+                and type(item.get('errors')) is list and item['errors'] == []
+                and type(item.get('child_jobs')) is list)
+        uuid = item.get('uuid')
+        require(isinstance(uuid, str) and re.fullmatch(r'[0-9a-f]{32}', uuid) is not None
+                and uuid not in seen)
+        seen.add(uuid)
+        # Bound the work and allocation even if the response is malformed.
+        require(len(stack) + len(item['child_jobs']) + len(seen) <= 1024)
+        stack.extend((child, depth + 1) for child in item['child_jobs'])
 
 
 def start_ids(logs, nonce):

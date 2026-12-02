@@ -1,5 +1,6 @@
 """Synthetic API doubles only; no Supervisor, HAOS or network access."""
 import importlib.util
+import copy
 import gzip
 import io
 import json
@@ -42,7 +43,7 @@ class FakeAPI:
         self.ignored_conditions = []
         self.backups = []
         self.job = {'uuid': JOB, 'name': 'backup_manager_partial_backup', 'reference': SLUG,
-                    'done': True, 'errors': [], 'child_jobs': []}
+                    'done': True, 'progress': 100, 'errors': [], 'child_jobs': []}
         self.timeout = False
         self.sent = False
 
@@ -163,7 +164,7 @@ def test_lost_backup_response_is_durable_unknown_no_resubmit(tmp_path):
 def test_post_failure_is_not_reported_success(tmp_path, change):
     api = FakeAPI()
     if change == 'job-error': api.job['errors'] = [{'type': 'error'}]
-    if change == 'child-error': api.job['child_jobs'] = [{'done': True, 'errors': [{'type': 'error'}], 'child_jobs': []}]
+    if change == 'child-error': api.job['child_jobs'] = [{'uuid': 'e' * 32, 'done': True, 'progress': 100, 'errors': [{'type': 'error'}], 'child_jobs': []}]
     if change == 'not-done': api.job['done'] = False
     original = api.call
     def call(method, path, body=None, **kwargs):
@@ -179,6 +180,71 @@ def test_post_failure_is_not_reported_success(tmp_path, change):
     assert (tmp_path / 'backup-intent.json').is_file()
     assert json.loads((tmp_path / 'backup-receipt.json').read_text())['job_id'] == JOB
     assert not (tmp_path / 'backup-evidence.json').exists()
+
+
+def job_tree():
+    child = {'uuid': 'e' * 32, 'done': True, 'progress': 100, 'errors': [], 'child_jobs': []}
+    root = copy.deepcopy(FakeAPI().job)
+    root['child_jobs'] = [child]
+    return root
+
+
+def test_job_completion_checks_all_levels_and_identity():
+    tree = job_tree()
+    tree['child_jobs'][0]['child_jobs'].append(
+        {'uuid': 'f' * 32, 'done': True, 'progress': 100, 'errors': [], 'child_jobs': []})
+    controller.job_ok(tree, JOB, SLUG)
+
+
+@pytest.mark.parametrize('change', [
+    'wrong-job', 'wrong-name', 'wrong-reference', 'invalid-expected-job', 'invalid-expected-slug',
+    'missing-progress', 'partial-progress', 'bool-progress', 'child-pending', 'child-errors',
+    'child-missing-errors', 'child-missing-list', 'child-invalid-uuid', 'duplicate-uuid',
+    'nondict-child', 'child-cycle', 'oversize', 'too-deep',
+])
+def test_job_completion_refuses_uncertain_or_malformed_trees(change):
+    tree = job_tree()
+    expected_job, expected_slug = JOB, SLUG
+    child = tree['child_jobs'][0]
+    if change == 'wrong-job': tree['uuid'] = '0' * 32
+    if change == 'wrong-name': tree['name'] = 'other'
+    if change == 'wrong-reference': tree['reference'] = '0' * 8
+    if change == 'invalid-expected-job': expected_job = 'not-a-job'
+    if change == 'invalid-expected-slug': expected_slug = 'not-a-slug'
+    if change == 'missing-progress': tree.pop('progress')
+    if change == 'partial-progress': tree['progress'] = 99
+    if change == 'bool-progress': tree['progress'] = True
+    if change == 'child-pending': child['done'] = False
+    if change == 'child-errors': child['errors'] = ['error']
+    if change == 'child-missing-errors': child.pop('errors')
+    if change == 'child-missing-list': child.pop('child_jobs')
+    if change == 'child-invalid-uuid': child['uuid'] = 'not-a-uuid'
+    if change == 'duplicate-uuid': child['uuid'] = JOB
+    if change == 'nondict-child': tree['child_jobs'] = [None]
+    if change == 'child-cycle': child['child_jobs'] = [tree]
+    if change == 'oversize': tree['child_jobs'] = [None] * 1024
+    if change == 'too-deep':
+        for n in range(33):
+            next_child = {'uuid': f'{n:032x}', 'done': True, 'progress': 100,
+                          'errors': [], 'child_jobs': []}
+            child['child_jobs'] = [next_child]
+            child = next_child
+    with pytest.raises(controller.Stop):
+        controller.job_ok(tree, expected_job, expected_slug)
+
+
+def test_incomplete_child_never_writes_backup_evidence(tmp_path):
+    api = FakeAPI()
+    api.job = job_tree()
+    api.job['child_jobs'][0]['progress'] = 99
+    with pytest.raises(controller.Stop):
+        controller.run(api, IDENTITY, OPTIONS, tmp_path)
+    assert (tmp_path / 'backup-intent.json').exists()
+    assert (tmp_path / 'backup-receipt.json').exists()
+    assert not (tmp_path / 'backup-evidence.json').exists()
+    with pytest.raises(controller.Stop):
+        controller.run(api, IDENTITY, OPTIONS, tmp_path)
+    assert sum(method == 'POST' for method, _, _ in api.calls) == 1
 
 
 def fake_save(path, env=None):
