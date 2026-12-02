@@ -8,7 +8,7 @@ mode=${2:?init or run required}
 case "$mode" in init|run) ;; *) exit 2 ;; esac
 fail() { printf 'PostgreSQL startup blocked: %s\n' "$*" >&2; exit 1; }
 
-for path in "$data/postgres-init-in-progress" "$data/postgres-migration" "$data/postgres17-staging"; do
+for path in "$data/postgres-init-in-progress" "$data/postgres-upgrade-hold" "$data/postgres-migration" "$data/postgres17-staging"; do
     if [ -e "$path" ] || [ -L "$path" ]; then
         fail "migration is incomplete ($path); preserve all directories and recover manually"
     fi

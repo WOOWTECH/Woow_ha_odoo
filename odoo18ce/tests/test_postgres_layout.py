@@ -62,7 +62,7 @@ def test_incomplete_cluster_is_not_initialized(tmp_path, missing):
     assert snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize('name', ['postgres-migration', 'postgres17-staging'])
+@pytest.mark.parametrize('name', ['postgres-migration', 'postgres17-staging', 'postgres-upgrade-hold'])
 @pytest.mark.parametrize('existing', [False, True])
 def test_interrupted_migration_blocks_both_init_and_start(tmp_path, name, existing):
     if existing:
@@ -81,10 +81,34 @@ def test_missing_active_directory_with_preserved_data_is_not_new(tmp_path, name)
     assert not (tmp_path / 'postgres').exists()
 
 
-@pytest.mark.parametrize('name', ['postgres', 'postgres17-staging', 'postgres16-preserved'])
+@pytest.mark.parametrize('name', ['postgres', 'postgres17-staging', 'postgres16-preserved', 'postgres-upgrade-hold'])
 def test_dangling_links_do_not_bypass_guard(tmp_path, name):
     (tmp_path / name).symlink_to(tmp_path / 'missing')
     assert run(tmp_path).returncode != 0
+
+
+def test_rewrite_catchup_stops_if_hold_appears_between_rounds(tmp_path):
+    data = tmp_path / 'data'
+    data.mkdir()
+    cluster(data)
+    marker = tmp_path / 'catchup-ran'
+    round_script = tmp_path / 'round'
+    round_script.write_text(f'#!/bin/bash\nmkdir "{data}/postgres-upgrade-hold"\n')
+    round_script.chmod(0o755)
+    catchup = tmp_path / 'catchup'
+    catchup.write_text(f'#!/bin/bash\ntouch "{marker}"\n')
+    catchup.chmod(0o755)
+    envfile = tmp_path / 'env'
+    envfile.write_text('bashio::log.info() { :; }\npg_isready() { return 0; }\n')
+    service = (ROOT / 'rootfs/etc/services.d/rewrite-scan/run').read_text()
+    service = service.replace('/usr/local/lib/postgres-layout.sh', str(GATE)).replace('/data run', f'{data} run')
+    script = tmp_path / 'service'
+    script.write_text(service)
+    env = {**os.environ, 'BASH_ENV': str(envfile), 'WOOW_REWRITE_ROUND': str(round_script),
+           'WOOW_CANONICAL_CATCHUP': str(catchup)}
+    result = subprocess.run(['bash', str(script)], env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode != 0 and 'PostgreSQL startup blocked:' in result.stderr
+    assert not marker.exists()
 
 
 def test_external_wal_or_linked_pg_version_is_rejected(tmp_path):
@@ -102,10 +126,12 @@ def test_external_wal_or_linked_pg_version_is_rejected(tmp_path):
 
 @pytest.mark.parametrize('service', [
     'etc/cont-init.d/00-postgres-init.sh',
+    'etc/cont-init.d/10-odoo-config.sh',
     'etc/services.d/postgres/run',
     'etc/services.d/odoo/run',
+    'etc/services.d/rewrite-scan/run',
 ])
-@pytest.mark.parametrize('interruption', ['partial-init', 'pg16', 'staging', 'journal', 'init-marker'])
+@pytest.mark.parametrize('interruption', ['partial-init', 'pg16', 'staging', 'journal', 'init-marker', 'hold'])
 def test_interrupted_init_blocks_actual_start_scripts_before_side_effects(tmp_path, service, interruption):
     data = tmp_path / 'data'
     data.mkdir()
@@ -114,9 +140,9 @@ def test_interrupted_init_blocks_actual_start_scripts_before_side_effects(tmp_pa
         (data / 'postgres/important').write_text('do not overwrite')
     else:
         cluster(data, '16' if interruption == 'pg16' else '17')
-        if interruption in ('staging', 'journal', 'init-marker'):
+        if interruption in ('staging', 'journal', 'init-marker', 'hold'):
             name = {'staging': 'postgres17-staging', 'journal': 'postgres-migration',
-                    'init-marker': 'postgres-init-in-progress'}[interruption]
+                    'init-marker': 'postgres-init-in-progress', 'hold': 'postgres-upgrade-hold'}[interruption]
             (data / name).mkdir()
     before = snapshot(data)
     marker = tmp_path / 'executed'

@@ -7,6 +7,58 @@ An interrupted addon initialization leaves `postgres-init-in-progress`; the
 guard blocks even if `PG_VERSION` and `pg_control` already exist. Preserve
 the directory and investigate rather than removing this marker blindly.
 
+The startup gate also recognizes `postgres-upgrade-hold`. While it exists,
+the PostgreSQL init and service, Odoo config generation and service, and the
+rewrite/canonical catch-up service refuse to begin work. The rewrite loop
+checks again before each round and catch-up. The hold is not a stop command:
+it cannot stop a running PostgreSQL, Odoo, scan, external writer or older
+addon version, and checking a marker is not a lock against concurrent starts.
+Services and external writers must already be stopped and kept isolated.
+Creating or removing the hold is an operator action; this draft never removes
+it automatically. An incomplete migration or init marker remains independently
+blocking. Restore and startup under an older image do not inherit this guard.
+
+## Laboratory backup inspection
+
+`pg17_backup_preflight.py` is a **lab-only, read-only content comparison**,
+not installed in the image or called during startup. Its CLI requires an
+explicit local archive, source directories, addon and backup slugs, and a
+statement that laboratory writers are stopped. It supports only unencrypted
+Supervisor-style archives. It checks selected addon `/data` and
+`share/odoo_addons` files and mode bits against the source, metadata, missing
+components, duplicate or unsafe paths, gzip integrity and download length.
+It rejects absent shared addon directories, links and unsupported files in
+the compared trees, and backup exclusions inside PostgreSQL. The current
+`postgres-upgrade-hold` is excluded from the source comparison, so an archive
+created before that marker can match; an archive containing the marker is
+rejected. These comparisons can be expensive and do not stop writers.
+
+The tests create synthetic nested archives, compare them, and extract the
+synthetic contents to a disposable directory. This is not a Supervisor
+restore, a PostgreSQL startup test, or evidence that an archive can be
+restored on a real installation. The matching files are not an independent
+backup, do not prove that every needed external path is included, and do not
+verify consistency, backup storage independence, permissions after Supervisor
+restore, or source stability after comparison. A restored PG16 cluster still
+requires a compatible PG16 image; the PG17 startup gate rejects it. The HTTP
+discovery function is exercised only with a local stub and has no CLI or
+startup integration. It is not evidence that the addon's current Supervisor
+role permits these calls. The predecessor's automatic startup diagnostic was
+not adopted.
+
+Supervisor's [backup implementation](https://github.com/home-assistant/supervisor/blob/main/supervisor/backups/backup.py)
+currently uses nested app/share archives and excludes mounted network paths
+from the share folder. Its [API](https://github.com/home-assistant/supervisor/blob/main/supervisor/api/backups.py)
+has version-dependent `addons`/`apps` fields and backup/download/restore paths;
+the [app role](https://contributors.home-assistant.io/apps/reference/configuration/)
+limits API access. Real Supervisor tests must confirm the exact installed
+version, token permissions, cold-backup stop and restart ordering, archive
+format and exclusions, and a partial restore into an isolated HA instance.
+They must start the restored PG16 and Odoo, compare database and attachment
+data, test encrypted backups and failures, and show writers remain stopped
+through verification and cutover. Independent, restore-tested backups remain
+a prerequisite; no result here authorizes an automatic customer migration.
+
 `pg16_to_pg17_logical.py` is a **laboratory migration primitive**, not an
 addon upgrade or production restore procedure. It is not installed in the
 image, run on startup, or connected to the PaaS interface. The migration must
