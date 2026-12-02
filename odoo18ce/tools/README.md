@@ -115,7 +115,11 @@ active connections once does not prevent a new writer from connecting later.
 It rejects incompatible template0 locale/encoding, source connections,
 non-default tablespaces, prepared transactions, replication slots and
 subscriptions, inaccessible databases, and common signs of an already-used
-target. These checks are defense in depth, not proof that an arbitrary target
+target. The target is also rejected if it has inaccessible non-template
+databases, non-default tablespaces, prepared transactions, replication slots,
+or subscriptions; an unconnectable database is not an empty database.
+PostgreSQL stderr is discarded rather than retained in memory or logs. These
+checks are defense in depth, not proof that an arbitrary target
 is pristine: create a fresh isolated cluster for each attempt.
 
 PG17 `pg_dumpall` dumps the complete source and `psql` restores into the new

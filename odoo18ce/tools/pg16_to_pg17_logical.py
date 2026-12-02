@@ -24,8 +24,11 @@ class MigrationError(Exception):
 
 
 def run(argv, *, capture=False, env=None):
+    # PostgreSQL can emit arbitrarily many notices (including SQL or secret
+    # fragments). No caller consumes stderr, so discard it instead of buffering
+    # unbounded output in memory or retaining it in an exception.
     result = subprocess.run(argv, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                            stderr=subprocess.PIPE, text=True, env=env, check=False)
+                            stderr=subprocess.DEVNULL, text=True, env=env, check=False)
     if result.returncode:
         # SQL dumps may contain secret-bearing SQL. Never print command output.
         raise MigrationError(f'{Path(argv[0]).name} failed (exit {result.returncode}); no cutover was performed')
@@ -101,7 +104,11 @@ def quote_identifier(value):
 def check_target(value, bootstrap, source):
     if not 170000 <= value['version'] < 180000 or not value['superuser']:
         raise MigrationError('target must be PostgreSQL 17 with a superuser connection')
-    if value['clients'] != 0 or value['roles'] != [bootstrap] or value['databases'] != ['postgres', 'template1'] or any(value[k] != 0 for k in ('user_objects', 'user_functions', 'extensions')):
+    if (value['clients'] != 0 or value['roles'] != [bootstrap]
+            or value['databases'] != ['postgres', 'template1']
+            or any(value[k] != 0 for k in (
+                'user_objects', 'user_functions', 'extensions', 'tablespaces',
+                'prepared_transactions', 'replication_slots', 'subscriptions', 'blocked_databases'))):
         raise MigrationError('target is not a fresh, unused cluster')
     if any(value[k] != source[k] for k in ('encoding', 'collate', 'ctype', 'provider')):
         raise MigrationError('source and target template0 locale/encoding differ')
