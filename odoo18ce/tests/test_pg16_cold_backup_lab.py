@@ -3,6 +3,8 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -15,9 +17,12 @@ BASE = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('cold_lab', BASE / 'tests/in_image/pg16_cold_backup_lab.py')
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
-spec = importlib.util.spec_from_file_location('backup', BASE / 'tools/pg17_backup_preflight.py')
-backup = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(backup)
+# The production script uses sibling imports.  Supply that path only during
+# module loading, independent of which other test happens to be collected.
+with patch.object(sys, 'path', [str(BASE / 'tools'), *sys.path]):
+    spec = importlib.util.spec_from_file_location('backup', BASE / 'tools/pg17_backup_preflight.py')
+    backup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(backup)
 
 
 class ColdLabTests(unittest.TestCase):
@@ -34,6 +39,17 @@ class ColdLabTests(unittest.TestCase):
         (self.data / 'odoo/filestore/value').write_bytes(b'synthetic file')
         self.share.mkdir(parents=True)
         (self.share / 'module').write_text('synthetic')
+
+    def test_independent_import_restores_sys_path(self):
+        script = '''
+import runpy, sys
+before = sys.path[:]
+runpy.run_path(sys.argv[1], run_name='cold_lab_import_probe')
+assert sys.path == before, 'test import leaked a tools path'
+'''
+        result = subprocess.run([sys.executable, '-I', '-c', script, __file__],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_no_acknowledgement_refuses_before_any_subprocess(self):
         with patch.dict(os.environ, {}, clear=True), patch('sys.argv', ['lab']), \

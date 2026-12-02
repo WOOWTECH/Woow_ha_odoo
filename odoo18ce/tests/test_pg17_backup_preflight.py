@@ -12,17 +12,18 @@ import sys
 import tarfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
-import pg17_cutover_candidate as cutover
-import pg17_lab_quiesce as quiesce
+with patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
+    import pg17_cutover_candidate as cutover
+    import pg17_lab_quiesce as quiesce
 
-spec = importlib.util.spec_from_file_location('backup_preflight', ROOT / 'tools/pg17_backup_preflight.py')
-backup = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(backup)
+    spec = importlib.util.spec_from_file_location('backup_preflight', ROOT / 'tools/pg17_backup_preflight.py')
+    backup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(backup)
 
 
 @pytest.fixture
