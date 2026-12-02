@@ -109,7 +109,7 @@ def test_synthetic_orm_program_wiring_with_fake_runtime(tmp_path, monkeypatch, c
     def run(mode):
         monkeypatch.setattr(sys, 'argv', ['synthetic', str(app.PROBE), str(tmp_path), str(tmp_path), str(tmp_path),
                                           'synthetic_app', 'synthetic_reader', mode,
-                                          str(app.Path(app.__file__).with_name('synthetic_odoo_attachment.py'))])
+                                          str(app.Path(app.__file__).with_name('synthetic_odoo_attachment.py')), '55434'])
         try:
             exec(compile(code, '<fake-orm>', 'exec'), {})
             return 0, capsys.readouterr().out

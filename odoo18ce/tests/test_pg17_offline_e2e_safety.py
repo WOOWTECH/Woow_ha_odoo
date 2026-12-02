@@ -85,3 +85,15 @@ def test_missing_binaries_refuse_without_starting_server(tmp_path):
         with pytest.raises(e2e.Refused, match='missing executable'):
             e2e.check_bins(tmp_path, 16, {})
         call.assert_not_called()
+
+
+def test_odoo_mode_requires_both_paths_before_postgres(monkeypatch):
+    import sys
+    monkeypatch.setattr(e2e, 'preflight', lambda: None)
+    def no_start(*_args, **_kwargs):
+        raise AssertionError('PG preflight must not be reached')
+    monkeypatch.setattr(e2e, 'check_bins', no_start)
+    monkeypatch.setattr(sys, 'argv', ['e2e', '--pg16-bin', '/none', '--pg17-bin', '/none',
+                                      '--synthetic-only', '--with-odoo', '--odoo-root', '/none'])
+    with pytest.raises(e2e.Refused, match='requires both'):
+        e2e.main()

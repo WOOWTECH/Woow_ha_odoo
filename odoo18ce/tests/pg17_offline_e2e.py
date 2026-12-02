@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Disposable PG16 -> PG17 logical + cutover test. Run ONLY in a no-network container.
 
-No customer data, pre-existing cluster, host mounts, HA, Odoo, or Kubernetes.
+No customer data, pre-existing cluster, host mounts, HA or Kubernetes.
+Optional Odoo mode uses only the pinned synthetic fixture.
 The container runtime must enforce --network none and resource limits.
 """
 import argparse
@@ -169,10 +170,20 @@ def main():
     parser.add_argument('--pg16-share', type=Path)
     parser.add_argument('--pg17-share', type=Path)
     parser.add_argument('--synthetic-only', action='store_true', required=True)
+    parser.add_argument('--with-odoo', action='store_true')
+    parser.add_argument('--odoo-root', type=Path)
+    parser.add_argument('--odoo-python', type=Path)
     args = parser.parse_args()
     preflight()
+    if args.with_odoo != bool(args.odoo_root and args.odoo_python):
+        raise Refused('Odoo mode requires both trusted runtime paths')
+    if not args.with_odoo and (args.odoo_root or args.odoo_python):
+        raise Refused('Odoo runtime paths require explicit --with-odoo')
     env = {k: v for k, v in os.environ.items() if not k.startswith('PG')}
     env.update(LC_ALL='C', LANG='C', PGPASSFILE='/dev/null')
+    if args.with_odoo:
+        import synthetic_odoo_migration as synthetic_odoo
+        synthetic_odoo.check_runtime(args.odoo_root, args.odoo_python, env, invoke)
     check_bins(args.pg16_bin, 16, env)
     check_bins(args.pg17_bin, 17, env)
     with tempfile.TemporaryDirectory(prefix='pg17-e2e-', dir='/tmp') as temp:
@@ -190,6 +201,7 @@ def main():
         source = Server(args.pg16_bin, source_dir, sock, source_port, root / 'pg16.log', env)
         failed = Server(args.pg17_bin, failed_dir, sock, target_port, root / 'pg17-failed.log', env)
         target = None
+        fixture = None
         try:
             source.start(); assert_owned(args.pg17_bin, source, 'postgres')
             sql(args.pg17_bin, source, 'postgres', 'postgres', 'CREATE ROLE odoo_owner LOGIN')
@@ -200,6 +212,9 @@ def main():
                 ALTER TABLE public.synthetic_attachments OWNER TO odoo_owner;
                 INSERT INTO public.synthetic_attachments(name,payload) VALUES ('synthetic-測試', decode('000102ff','hex'))''')
             sql(args.pg17_bin, source, 'postgres', 'odoo_aux', "CREATE TABLE marker (value text); INSERT INTO marker VALUES ('aux-only')")
+            if args.with_odoo:
+                fixture = synthetic_odoo.OdooFixture(args.odoo_root, args.odoo_python, root, env, invoke, sql, args.pg17_bin)
+                fixture.prepare(source)
             failed.start(); assert_owned(args.pg17_bin, failed, 'ha_migration_lab')
             shim = root / 'shim'; shim.mkdir(mode=0o700)
             for name in ('pg_dump', 'pg_dumpall'):
@@ -255,6 +270,8 @@ def main():
                 if sql(args.pg17_bin, server, user, 'odoo_synthetic',
                        "SELECT last_value FROM synthetic_attachments_id_seq") != '1':
                     raise Refused('sequence mismatch')
+            if fixture:
+                fixture.verify(target)
             target.stop(); source.stop()
             sys.path.insert(0, str(TOOLS))
             import pg17_cutover_candidate as c
@@ -291,6 +308,10 @@ c.run(Namespace(action='begin',data_dir=sys.argv[2],pg16_bin=sys.argv[3],pg17_bi
             if sql(args.pg17_bin, target, 'ha_migration_lab', 'odoo_synthetic',
                    "SELECT count(*) FROM synthetic_attachments WHERE name='pg17-only'") != '1':
                 raise Refused('PG17 committed row was lost')
+            if fixture:
+                fixture._orm(target, fixture.dst_data, 'synthetic_reader', 'read')
+                if (fixture.src_data / 'filestore' / synthetic_odoo.DB / synthetic_odoo.STORE_FNAME).read_bytes() != synthetic_odoo.CONTENT:
+                    raise Refused('source synthetic attachment changed')
             target.stop()
             preserved = Server(args.pg16_bin, data / 'postgres16-preserved', sock, source_port,
                                root / 'pg16-preserved.log', env)
@@ -301,7 +322,8 @@ c.run(Namespace(action='begin',data_dir=sys.argv[2],pg16_bin=sys.argv[3],pg17_bi
                     raise Refused('preserved PG16 was unexpectedly modified')
             finally:
                 preserved.stop()
-            print('PASS: helper failure + dirty target; migration data; interrupted cutover; PG17 write blocks rollback')
+            print('PASS: helper failure + dirty target; migration data; interrupted cutover; PG17 write blocks rollback'
+                  + ('; Odoo ORM and filestore synthetic checks' if fixture else ''))
         finally:
             for server in (target, failed, source):
                 if server is not None:

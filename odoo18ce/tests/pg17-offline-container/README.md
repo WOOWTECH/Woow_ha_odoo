@@ -2,8 +2,8 @@
 
 This is a **test harness**, not an upgrade procedure. It runs the actual
 `pg16_to_pg17_logical.py`, the actual format-3 hold-epoch cutover candidate,
-and actual PostgreSQL 16 and 17. No HA, Odoo, customer data or existing data
-are accepted. The test creates its own clusters and SQL inside a newly created
+and actual PostgreSQL 16 and 17. No HA, customer data or existing data are accepted. Optional Odoo mode
+uses only a newly created fixed synthetic fixture. The test creates its own clusters and SQL inside a newly created
 private `/tmp` directory. **Do not run it directly on a shared host.**
 
 ## Coverage
@@ -25,7 +25,7 @@ private `/tmp` directory. **Do not run it directly on a shared host.**
    Read the new row back from PG17 and verify it is absent from preserved PG16.
 
 The three cutover confirmation flags are synthetic test inputs, **not** proof
-of a backup. The helper's source is trusted test-generated SQL. This does not
+of a backup. The helper's source is trusted test-generated SQL. The default PG-only mode does not
 restore an HA Supervisor backup, launch Odoo, exercise a real filestore,
 prove crash/power-loss durability, verify all Odoo addons or extensions, or
 fence other controllers. The test deliberately bypasses the normal startup
@@ -106,3 +106,92 @@ were removed. An independent check found the existing Odoo container still
 running with its original `2026-11-24T09:06:05.471914003Z` start time. This
 does not establish a customer-safe upgrade, real Supervisor recovery, real
 Odoo/filestore migration, exposure-intent behavior or power-loss durability.
+
+## Optional Odoo ORM and filestore extension
+
+The same harness now supports explicit `--with-odoo`. It creates an extra
+`synthetic_app` database on the new PG16, initializes only Odoo `base`, and
+uses the shared fixed synthetic fixture to create a `res.partner` and linked
+`ir.attachment` via real ORM. After the Odoo writer exits, it verifies the
+source attachment and copies only the newly created synthetic filestore into a
+separate target directory, refusing links or special files. After the actual
+logical helper restores the databases to PG17, a restricted Odoo child connects
+via the private Unix socket and checks the partner, attachment link, metadata,
+ORM raw bytes and fixed-path filestore bytes. Missing and corrupt target-file
+injections must fail, then recover; source bytes must remain intact. It also
+rechecks the migrated attachment after the PG17-only write in the cutover test.
+The ORM read uses a database role granted SELECT and a read-only transaction;
+PostgreSQL default PUBLIC privileges are not revoked. No Odoo HTTP service,
+cron, customer addons, real backup or customer filestore is involved.
+
+Prepare a local base image containing **both** PostgreSQL majors and a trusted
+Odoo Python environment, `git`, `libseccomp`, plus the pinned clean official
+Odoo checkout at `/opt/odoo` (commit
+`759e02af99868f9ed4bfa93d08ee7077173d92eb`). The container runs `git rev-parse`
+and refuses tracked, untracked or ignored modifications. Independently verify
+image digest, checkout provenance and Python packages; Git metadata alone is
+not a supply-chain attestation. Prior isolated HAOS PG17 Odoo tests used image
+Python 3.11.2 and the pinned checkout, but **this combined test has not yet run
+in that image**. It additionally needs PG16 and PG17 binaries in the same image.
+The image must contain no customer configuration, credentials or mounted data.
+
+Build exactly as above with that verified local base image. For the longer Odoo
+initialization, override the entrypoint and allow at most 1200 seconds; use a
+separate disposable host/container with sufficient resources, for example:
+
+```sh
+podman run --rm --pull=never --init --network=none --read-only \
+  --user 65532:65532 --cap-drop=all --security-opt=no-new-privileges \
+  --memory=3g --cpus=2 --pids-limit=200 \
+  --tmpfs /tmp:rw,exec,nosuid,nodev,size=1500m,mode=1777 \
+  --entrypoint timeout localhost/pg17-synthetic-e2e:local \
+  --signal=TERM --kill-after=10s 1200s python3 \
+  /opt/pg17-e2e/tests/pg17_offline_e2e.py \
+  --pg16-bin /opt/pg16/bin --pg17-bin /opt/pg17/bin --synthetic-only \
+  --with-odoo --odoo-root /opt/odoo --odoo-python /usr/bin/python3
+```
+
+Set `--odoo-python` to the image's trusted interpreter with its Odoo dependencies
+(e.g. the HAOS image Python path), and optionally pass the PostgreSQL share
+paths described above. Runtime paths identify preinstalled code, never a DB,
+filestore or customer data path. Every Odoo subprocess reuses the previous
+seccomp filter: only Unix sockets, no listener, with bounded execution and
+process-group cleanup; failure to install the filter fails the test. Container
+`--network=none`, no mounts and no secrets remain mandatory since seccomp does
+not isolate reachable Unix sockets or the filesystem. The PG migration helper
+itself still requires container-local loopback TCP.
+
+The new Odoo/PG16→PG17 mode has only been checked with lightweight doubles; it
+has **not** been run on a real PostgreSQL/Odoo runtime. A future remote run must
+record the exact image digest, source commit, component versions, command,
+exit status and final `PASS` line; failures or timeout are not a pass. This is
+not evidence for automatic upgrade, actual Supervisor restore, real business
+workflows, custom addons or production rollback.
+
+
+### Running in an already prepared disposable HAOS test container
+
+If the existing **test** container already has the required isolation, both PG
+majors, libseccomp, git, the pinned clean Odoo checkout and Odoo dependencies,
+copy this checkout's `odoo18ce/tests`, `odoo18ce/tools` and
+`odoo18ce/rootfs/usr/local/lib/postgres-layout.sh` into a new private directory
+under its executable `/tmp`, preserving the `odoo18ce` tree. Do not copy or
+mount real HA data or credentials. With the placeholder paths replaced by
+verified paths *inside that container*, run as its non-root test user:
+
+```sh
+timeout --signal=TERM --kill-after=10s 1200s python3 \
+  /tmp/pg17-e2e/odoo18ce/tests/pg17_offline_e2e.py \
+  --pg16-bin /opt/pg16/bin --pg17-bin /opt/pg17/bin --synthetic-only \
+  --with-odoo --odoo-root /opt/odoo --odoo-python /usr/bin/python3
+```
+
+The `/tmp/pg17-e2e` path here denotes the freshly copied test code only; the
+harness independently creates and deletes a new `/tmp/pg17-e2e-*` data
+laboratory. Container marker, loopback-only network and a separate executable
+`/tmp` tmpfs are enforced. If the existing container fails those checks, lacks
+one of the runtime prerequisites, or has host mounts or customer credentials,
+stop and prepare a new disposable container; do not relax the checks. Require
+a zero exit and a final `PASS` line explicitly mentioning Odoo ORM and
+filestore, and capture the image digest and component versions.
+
