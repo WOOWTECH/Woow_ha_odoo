@@ -248,6 +248,31 @@ switch cases started the retained PG16 in the lab and read the original row
 after rollback. These are process-kill tests, not a simulated storage power
 failure or a Supervisor restore.
 
+On 2026-12-02, after adding the hold epoch and exposure-intent tests, the same
+five opt-in cases were rerun on the user-designated HAOS host, using **only
+synthetic data** in a newly created disposable Docker container. The fixed HA
+Odoo image supplied PostgreSQL 16.15; locally staged PGDG Bookworm binaries
+supplied PostgreSQL 17.12. The container had `--network none`, no mounts or
+published ports, 1 CPU, 1200 MiB memory and 160 PID limits; PG connections
+used its private Unix socket. The tested cutover tool at commit `67e07ed` and
+the PG17 `postgres`/`initdb` files were checked against their local SHA-256
+before this run. Result: **5 passed** in 43.30 seconds. These cover synthetic
+PG dump/restore, a successful directory switch and rollback, two interrupted
+switch points followed by PG16 readback, killed coordinator and immediate
+shutdown markers. They exercise the epoch-enabled cutover but do **not** start
+PG17 after the new exposure-intent marker, test actual power loss, execute an
+Odoo application, use a real backup, or run Supervisor restore. The test uses
+its own PG dump/restore steps; it is not an end-to-end test of the logical
+migration helper.
+
+The first attempt stopped before PostgreSQL tests because the copied pytest
+runtime lacked `py.py`; the container and staging directory were removed.
+After adding that dependency the five tests passed. Both attempts used only
+test-owned containers and files. The final independent check confirmed the
+container and host staging directory absent, while the existing Odoo container
+was still running with its original `2026-11-24T09:06:05.471914003Z`
+StartedAt. That observation is not a complete assessment of unrelated services.
+
 Sandbox evidence (2026-12-01): PG16.16 and PG17.12 were run in an isolated
 amd64 Kubernetes pod with synthetic data. Logical restore preserved 100 rows,
 a sequence, a large object and `pgcrypto`. A missing PG17 `adminpack`
