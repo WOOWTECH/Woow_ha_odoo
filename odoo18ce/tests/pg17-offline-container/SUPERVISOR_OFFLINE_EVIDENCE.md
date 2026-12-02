@@ -67,3 +67,13 @@ Read-only inspection of the installed Supervisor 2026.11.0 source showed that
 its Docker monitor classifies a nonzero exit as `ContainerState.FAILED`, and
 the app state derives `ERROR` from that classification. This matches the
 observed exit 143 and error state; it is not proof about Odoo shutdown.
+
+The prepared image PVC was subsequently inspected without attaching it to the
+VM. Its `disk.img` is a gzip-compressed container image archive, not an Odoo
+database backup. Its 819,536,986 bytes have SHA-256
+`d823d284424105729295c77306003ee8482534a2295665c727c1baa560c25f9c`.
+The OCI image config digest matches the previously tested local Odoo image
+`sha256:8cc89a1e86186c7175095b1002803fa1eba9c65e450833fa3330cd90c9456da4`;
+its labels identify Odoo 0.4.2 and Linux amd64. Blob digests were checked.
+The preparation provenance and every image layer's contents have not been
+independently verified; the archive has not been loaded into the guest.
