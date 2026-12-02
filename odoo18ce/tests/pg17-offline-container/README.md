@@ -133,9 +133,9 @@ Odoo checkout at `/opt/odoo` (commit
 `759e02af99868f9ed4bfa93d08ee7077173d92eb`). The container runs `git rev-parse`
 and refuses tracked, untracked or ignored modifications. Independently verify
 image digest, checkout provenance and Python packages; Git metadata alone is
-not a supply-chain attestation. Prior isolated HAOS PG17 Odoo tests used image
-Python 3.11.2 and the pinned checkout, but **this combined test has not yet run
-in that image**. It additionally needs PG16 and PG17 binaries in the same image.
+not a supply-chain attestation. The HAOS test used image Python 3.11.2 and the
+pinned checkout. The combined test also needs PG16 and PG17 binaries available
+in the same container.
 The image must contain no customer configuration, credentials or mounted data.
 
 Build exactly as above with that verified local base image. For the longer Odoo
@@ -164,12 +164,26 @@ process-group cleanup; failure to install the filter fails the test. Container
 not isolate reachable Unix sockets or the filesystem. The PG migration helper
 itself still requires container-local loopback TCP.
 
-The new Odoo/PG16→PG17 mode has only been checked with lightweight doubles; it
-has **not** been run on a real PostgreSQL/Odoo runtime. A future remote run must
-record the exact image digest, source commit, component versions, command,
-exit status and final `PASS` line; failures or timeout are not a pass. This is
-not evidence for automatic upgrade, actual Supervisor restore, real business
-workflows, custom addons or production rollback.
+The Odoo/PG16→PG17 mode was run with actual synthetic PG and Odoo runtimes on
+HAOS on 2026-12-02. The disposable, no-network, no-bind-mount container used
+image `sha256:8cc89a1e86186c7175095b1002803fa1eba9c65e450833fa3330cd90c9456da4`,
+PG16.15, staged PG17.12, Python 3.11.2 and the pinned clean Odoo source above.
+It had a read-only root, executable private tmpfs, `--init`, all capabilities
+dropped, `no-new-privileges`, 3 GiB memory, 1.5 CPUs and 200 PIDs. With the
+actual paths below, the command exited zero:
+
+```text
+python3 /tmp/odoo18ce/tests/pg17_offline_e2e.py --synthetic-only \
+  --pg16-bin /usr/lib/postgresql/16/bin --pg16-share /usr/share/postgresql/16 \
+  --pg17-bin /tmp/usr/lib/postgresql/17/bin --pg17-share /tmp/usr/share/postgresql/17 \
+  --with-odoo --odoo-root /tmp/synthetic-odoo --odoo-python /usr/bin/python3
+PASS: helper failure + dirty target; migration data; interrupted cutover; PG17 write blocks rollback; Odoo ORM and filestore synthetic checks
+```
+
+An independent check found the test container absent and the existing Odoo
+container still running with its original `2026-11-24T09:06:05.471914003Z`
+start time. This is not evidence for automatic upgrade, actual Supervisor
+restore, real business workflows, custom addons or production rollback.
 
 
 ### Running in an already prepared disposable HAOS test container
@@ -199,7 +213,7 @@ a zero exit and a final `PASS` line explicitly mentioning Odoo ORM and
 filestore, and capture the image digest and component versions.
 
 
-The first HAOS execution reported Odoo's refusal to run with database user
-`postgres`. The fixture now creates and verifies its separate synthetic owner;
-this fix has passed lightweight doubles only and still requires the remote
-Odoo/PG16→17 run. A new failure or a timeout must be reported as such.
+The first HAOS execution stopped when Odoo refused the `postgres` database
+user. After the fixture was changed to create and verify a separate synthetic
+owner, the remote run above passed. Any new failure or timeout must be reported
+as such.
