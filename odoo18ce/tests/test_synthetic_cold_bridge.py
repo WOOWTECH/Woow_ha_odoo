@@ -1,5 +1,6 @@
 """Exercise the real archive/preflight/extractor with tiny synthetic files, no PG."""
 from pathlib import Path
+import os
 
 import pytest
 
@@ -68,6 +69,79 @@ def test_archive_mismatch_refuses_before_extraction(lab, monkeypatch):
     with pytest.raises(bridge.BridgeError, match='archive refused'):
         bridge.make_restored_copy(root, data, source, bindir)
     assert not (root / 'cold-restored').exists()
+
+
+def test_preflight_and_extraction_use_same_open_stream(lab, monkeypatch):
+    root, data, source, bindir = lab
+    seen = []
+    verify = bridge.preflight.verify_archive
+    extract = bridge.cold.extract_generated
+    def observed_verify(stream, *args):
+        seen.append((stream, stream.fileno(), os.fstat(stream.fileno()).st_ino))
+        return verify(stream, *args)
+    def observed_extract(stream, *args):
+        seen.append((stream, stream.fileno(), os.fstat(stream.fileno()).st_ino))
+        return extract(stream, *args)
+    monkeypatch.setattr(bridge.preflight, 'verify_archive', observed_verify)
+    monkeypatch.setattr(bridge.cold, 'extract_generated', observed_extract)
+    bridge.make_restored_copy(root, data, source, bindir)
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert seen[0][0].closed
+
+
+@pytest.mark.parametrize('stage', ['preflight', 'extract'])
+@pytest.mark.parametrize('change', ['replace', 'mutate'])
+def test_archive_changed_during_preflight_or_extract_refuses(lab, monkeypatch, stage, change):
+    root, data, source, bindir = lab
+    archive_path = root / 'cold-archive/backup.tar'
+    def alter():
+        if change == 'replace':
+            replacement = root / 'replacement.tar'
+            replacement.write_bytes(archive_path.read_bytes())
+            replacement.chmod(0o600)
+            os.replace(replacement, archive_path)
+        else:
+            with archive_path.open('r+b') as stream:
+                stream.seek(0)
+                stream.write(b'changed')
+    if stage == 'preflight':
+        verify = bridge.preflight.verify_archive
+        def altered_verify(*args):
+            result = verify(*args)
+            alter()
+            return result
+        monkeypatch.setattr(bridge.preflight, 'verify_archive', altered_verify)
+    else:
+        extract = bridge.cold.extract_generated
+        def altered_extract(*args):
+            extract(*args)
+            alter()
+        monkeypatch.setattr(bridge.cold, 'extract_generated', altered_extract)
+    with pytest.raises(bridge.BridgeError, match='archive refused'):
+        bridge.make_restored_copy(root, data, source, bindir)
+    if stage == 'preflight':
+        assert not (root / 'cold-restored').exists()
+
+
+def test_retention_refuses_identical_bytes_with_replaced_inode(lab):
+    root, data, source, bindir = lab
+    result = bridge.make_restored_copy(root, data, source, bindir)
+    replacement = root / 'replacement.tar'
+    replacement.write_bytes(result['archive'].read_bytes())
+    replacement.chmod(0o600)
+    os.replace(replacement, result['archive'])
+    with pytest.raises(bridge.BridgeError, match='archive changed'):
+        bridge.assert_original_retained(result, bindir)
+
+
+def test_retention_refuses_archive_symlink(lab):
+    root, data, source, bindir = lab
+    result = bridge.make_restored_copy(root, data, source, bindir)
+    moved = root / 'moved.tar'
+    result['archive'].rename(moved)
+    result['archive'].symlink_to(moved)
+    with pytest.raises(bridge.BridgeError, match='archive changed or inaccessible'):
+        bridge.assert_original_retained(result, bindir)
 
 
 def test_running_source_is_refused_before_archiving(lab):

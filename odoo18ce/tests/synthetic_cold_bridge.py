@@ -55,30 +55,38 @@ def make_restored_copy(root, data, source_odoo, pg16_bin):
     original_attachment = data / 'odoo/filestore' / DB / STORE_FNAME
     archives = root / 'cold-archive'; archives.mkdir(mode=0o700)
     backup = cold.make_archive(data, synthetic_share, archives)
-    before = cold.file_digest(backup)
     try:
-        with backup.open('rb') as stream:
-            preflight.verify_archive(stream, backup.stat().st_size, cold.SLUG, data,
-                                     synthetic_share, cold.BACKUP)
-        restored = root / 'cold-restored'; restored.mkdir(mode=0o700)
-        cold.extract_generated(backup, restored)
+        # The preflight and extraction must share the same fd and guard, not
+        # reopen the path between verification and use.
+        with cold.SyntheticArchive(backup) as archive:
+            archive.preflight(preflight, data, synthetic_share)
+            restored = root / 'cold-restored'; restored.mkdir(mode=0o700)
+            archive.extract(restored)
+            restored_data = restored / 'data'
+            if _fingerprint(restored_data / 'postgres', pg16_bin) != original:
+                raise BridgeError('restored PG16 differs from the original cold cluster')
+            if (restored_data / 'odoo/filestore' / DB / STORE_FNAME).read_bytes() != CONTENT:
+                raise BridgeError('restored synthetic attachment differs')
+            archive.check_unchanged()
+            archive_sha256, archive_identity = archive.sha256, archive.identity
     except (preflight.Refused, cold.LabFailure, tarfile.TarError) as exc:
         raise BridgeError('synthetic cold archive refused: ' + type(exc).__name__) from None
-    restored_data = restored / 'data'
-    if _fingerprint(restored_data / 'postgres', pg16_bin) != original:
-        raise BridgeError('restored PG16 differs from the original cold cluster')
-    if (restored_data / 'odoo/filestore' / DB / STORE_FNAME).read_bytes() != CONTENT:
-        raise BridgeError('restored synthetic attachment differs')
-    if cold.file_digest(backup) != before:
-        raise BridgeError('synthetic archive changed during restore')
     return {'data': restored_data, 'original_data': data, 'archive': backup,
-            'archive_sha256': before, 'original_fingerprint': original,
+            'archive_sha256': archive_sha256, 'archive_identity': archive_identity,
+            'original_fingerprint': original,
             'original_attachment': original_attachment}
 
 
 def assert_original_retained(result, pg16_bin):
     if _fingerprint(result['original_data'] / 'postgres', pg16_bin) != result['original_fingerprint']:
         raise BridgeError('original PG16 cold source changed')
-    if (result['original_attachment'].read_bytes() != CONTENT
-            or cold.file_digest(result['archive']) != result['archive_sha256']):
+    if result['original_attachment'].read_bytes() != CONTENT:
         raise BridgeError('original synthetic attachment or archive changed')
+    try:
+        with cold.SyntheticArchive(result['archive']) as archive:
+            if (archive.sha256 != result['archive_sha256']
+                    or archive.identity != result['archive_identity']):
+                raise BridgeError('original synthetic archive changed')
+            archive.check_unchanged()
+    except (cold.LabFailure, OSError):
+        raise BridgeError('original synthetic archive changed or inaccessible') from None
