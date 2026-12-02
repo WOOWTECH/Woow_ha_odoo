@@ -215,3 +215,37 @@ filestore matched; source/target database owners, a test role, a sequence and
 source client, a used target and an inaccessible source database were rejected.
 The tests do not establish customer module, interruption, HA Supervisor,
 aarch64 or PaaS end-to-end compatibility.
+
+### Laboratory-only PG17 exposure intent
+
+The journal now has an optional `mark-target-exposed` action for a controlled
+experiment, after the directory layout is switched and while the upgrade hold
+still exists. It verifies both stopped cluster fingerprints, then creates and
+fsyncs `postgres-migration/target-exposure-intent` and its parent before
+returning success. A cooperating laboratory caller **must wait for success
+before permitting PG17 to start or accepting any target write**. A marker of
+any type, including an incomplete marker, blocks subsequent `rollback`,
+`resume`, `finish`, and repeated exposure marking. Both clusters and the marker
+are retained for manual investigation; there is no automated reconciliation or
+marker removal. An fsync failure or lost reply is an unknown outcome, not
+permission to start PG17 or automatically return to PG16.
+
+This marker records an intended exposure, not proof of a write or of target
+completion. It strengthens a cooperating experimental workflow against the
+case where PG17 was exposed but its current files happen to equal the original
+snapshot; matching hashes alone do not establish write history. It does not
+stop a caller bypassing the action, older tool versions, direct PostgreSQL
+starts, or non-cooperating processes. The existing hold still blocks normal
+addon startup; this action does not start PostgreSQL or unblock it. `finish`
+without exposure still removes the journal as before, after which this tool
+refuses rollback; the preserved PG16 must never be treated as current after
+PG17 writes. Filesystem fsync guarantees, storage durability, external
+writers and independent verified backups remain essential. This is not a
+production migration or permission to deploy the draft addon.
+
+Offline tests use small synthetic directory trees and fake `pg_controldata`;
+they include fsync errors, process death around intent persistence, missing or
+foreign markers, and target bytes changed and restored to the same value.
+They do not execute a real PostgreSQL server, simulate power loss or prove
+physical durability. A real isolated PG16/17 write-and-crash test remains
+required; it was not run on the resource-constrained shared host.

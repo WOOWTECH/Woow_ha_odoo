@@ -292,3 +292,109 @@ def test_existing_preserved_data_is_not_replaced(setup_cutover):
         cutover.run(args('begin'))
     assert (data / 'postgres/payload').read_text() == 'preserve 16'
     assert (data / 'postgres17-staging/payload').read_text() == 'preserve 17'
+
+
+def test_recorded_exposure_blocks_rollback_even_when_target_bytes_are_restored(setup_cutover):
+    data, args = setup_cutover
+    cutover.run(args('begin'))
+    cutover.run(args('mark-target-exposed'))
+    payload = data / 'postgres/payload'
+    original = payload.read_bytes()
+    payload.write_bytes(b'synthetic committed target write')
+    payload.write_bytes(original)  # snapshot equality is not write-history evidence
+    assert cutover.identify(data, cutover.journal_load(data / 'postgres-migration'),
+                            {16: Path(args('begin').pg16_bin), 17: Path(args('begin').pg17_bin)}) == 'switched'
+    for action in ('rollback', 'resume', 'finish', 'mark-target-exposed'):
+        with pytest.raises(cutover.Refused, match='exposure'):
+            cutover.run(args(action))
+    assert (data / 'postgres/payload').read_bytes() == original
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres-migration/target-exposure-intent').is_dir()
+
+
+@pytest.mark.parametrize('interrupt_at', ['intent-dir', 'journal-dir'])
+def test_exposure_fsync_failure_preserves_blocking_marker(setup_cutover, monkeypatch, interrupt_at):
+    data, args = setup_cutover
+    cutover.run(args('begin'))
+    marker = data / 'postgres-migration'
+    real_sync = cutover.sync_dir
+    def fail_sync(path):
+        if path == (marker / 'target-exposure-intent' if interrupt_at == 'intent-dir' else marker):
+            raise OSError('synthetic fsync failure')
+        real_sync(path)
+    monkeypatch.setattr(cutover, 'sync_dir', fail_sync)
+    with pytest.raises(OSError, match='fsync failure'):
+        cutover.run(args('mark-target-exposed'))
+    monkeypatch.setattr(cutover, 'sync_dir', real_sync)
+    for action in ('rollback', 'resume', 'finish'):
+        with pytest.raises(cutover.Refused, match='exposure'):
+            cutover.run(args(action))
+    assert (marker / 'state.json').exists()
+    assert (marker / 'target-exposure-intent').is_dir()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+
+
+@pytest.mark.parametrize('shape', ['file', 'dangling-symlink', 'directory'])
+def test_unexpected_or_incomplete_exposure_marker_fails_closed(setup_cutover, shape):
+    data, args = setup_cutover
+    cutover.run(args('begin'))
+    intent = data / 'postgres-migration/target-exposure-intent'
+    if shape == 'file':
+        intent.write_text('unknown')
+    elif shape == 'dangling-symlink':
+        intent.symlink_to(data / 'missing')
+    else:
+        intent.mkdir()
+    for action in ('rollback', 'resume', 'finish', 'mark-target-exposed'):
+        with pytest.raises(cutover.Refused, match='exposure'):
+            cutover.run(args(action))
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres/payload').read_text() == 'preserve 17'
+
+
+def test_exposure_intent_requires_switched_layout(setup_cutover, monkeypatch):
+    data, args = setup_cutover
+    real = cutover.no_replace_rename
+    def interrupt(source, target):
+        real(source, target)
+        raise OSError('interrupted after first rename')
+    monkeypatch.setattr(cutover, 'no_replace_rename', interrupt)
+    with pytest.raises(OSError):
+        cutover.run(args('begin'))
+    with pytest.raises(cutover.Refused, match='switched layout'):
+        cutover.run(args('mark-target-exposed'))
+    assert not (data / 'postgres-migration/target-exposure-intent').exists()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres17-staging/payload').read_text() == 'preserve 17'
+
+
+@pytest.mark.parametrize('after', ['intent-dir', 'journal-dir'])
+def test_process_dies_during_exposure_without_allowing_rollback(setup_cutover, after):
+    data, args = setup_cutover
+    cutover.run(args('begin'))
+    script = r'''
+import importlib.util, os, sys
+from argparse import Namespace
+spec = importlib.util.spec_from_file_location('cutover', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+real = module.sync_dir
+def terminate(path):
+    real(path)
+    expected = 'target-exposure-intent' if sys.argv[5] == 'intent-dir' else 'postgres-migration'
+    if path.name == expected:
+        os._exit(73)
+module.sync_dir = terminate
+module.run(Namespace(data_dir=sys.argv[2], pg16_bin=sys.argv[3], pg17_bin=sys.argv[4],
+    action='mark-target-exposed', confirm_backup=True, confirm_data=True, confirm_isolation=True))
+'''
+    opts = args('begin')
+    proc = subprocess.run([sys.executable, '-c', script, str(ROOT / 'tools/pg17_cutover_candidate.py'),
+                           str(data), opts.pg16_bin, opts.pg17_bin, after], timeout=10)
+    assert proc.returncode == 73
+    for action in ('rollback', 'resume', 'finish'):
+        with pytest.raises(cutover.Refused, match='exposure'):
+            cutover.run(args(action))
+    assert (data / 'postgres-migration/target-exposure-intent').is_dir()
+    assert (data / 'postgres16-preserved/payload').read_text() == 'preserve 16'
+    assert (data / 'postgres/payload').read_text() == 'preserve 17'

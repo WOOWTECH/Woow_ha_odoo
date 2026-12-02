@@ -223,7 +223,25 @@ def run(args):
             sync_dir(marker)
         else:
             state = journal_load(marker)
+        # A durable pre-exposure intent is independent of current data bytes:
+        # even an identical later snapshot cannot prove no target writes ran.
+        # Any object at this path, including a symlink or an incomplete mkdir,
+        # blocks all automatic recovery and completion.
+        exposed = marker / 'target-exposure-intent'
+        if present(exposed):
+            raise Refused('target exposure is recorded or incomplete; preserve both clusters for manual reconciliation')
         phase = identify(data, state, bins)
+        if args.action == 'mark-target-exposed':
+            if phase != 'switched':
+                raise Refused('target exposure requires the switched layout')
+            require_barrier(data)
+            # The caller must not permit target startup/writes until BOTH
+            # fsyncs succeed. If interrupted, the marker blocks recovery.
+            os.mkdir(exposed, 0o700)
+            sync_dir(exposed)
+            sync_dir(marker)
+            print('Target exposure intent persisted; automatic recovery is disabled. This does not start PostgreSQL.')
+            return
         if args.action in ('begin', 'resume'):
             if phase == 'initial':
                 require_barrier(data)
@@ -262,7 +280,7 @@ def run(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('begin', 'resume', 'rollback', 'finish'))
+    p.add_argument('action', choices=('begin', 'resume', 'rollback', 'finish', 'mark-target-exposed'))
     p.add_argument('--data-dir', required=True)
     p.add_argument('--pg16-bin', default='/usr/lib/postgresql/16/bin')
     p.add_argument('--pg17-bin', default='/usr/lib/postgresql/17/bin')
