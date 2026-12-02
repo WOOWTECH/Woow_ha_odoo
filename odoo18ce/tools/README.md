@@ -134,6 +134,12 @@ source/filestore consistency, HA ownership repair, encrypted backup handling,
 retention, independent storage, or a restore by Supervisor. The real restore and
 Odoo/PG16 startup remain mandatory acceptance work and were not run here.
 
+A next-step real-PG16 synthetic container test is drafted in
+[`tests/in_image/PG16_COLD_BACKUP_LAB.md`](../tests/in_image/PG16_COLD_BACKUP_LAB.md).
+It creates its own PG16 cluster and checks a cold backup restore; it has **not**
+been run against PG16 in this revision. Use only a separate resource-sufficient
+isolated runner; the current shared host is not suitable for this test.
+
 Audit boundaries: the direct archive comparison checks `PG_VERSION` and the
 presence of `pg_control`, but does not run `pg_controldata` or verify a clean
 shutdown; its stopped-writers confirmation is an operator assertion. The
