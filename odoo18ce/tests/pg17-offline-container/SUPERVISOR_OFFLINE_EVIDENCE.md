@@ -124,3 +124,40 @@ automatically recover after native restore. This did not test Odoo 0.4.13,
 automatic PG17 upgrade, truly independent storage, customer modules/data,
 failure injection during restore, or restoration on a second VM. Do not use
 this evidence to authorize a real upgrade.
+
+### Supervisor-restored synthetic Odoo PG16 → PG17 (2026-12-02)
+
+The restored Odoo was stopped again and its backup hash rechecked. A separate
+48,793,600-byte read-only tools disk was prepared and copied into the offline
+test VM. Its SHA-256 was
+`f9465a92f28d44f9c08f00c0e10c61f615d8f91bbecc3a2e3aeab94ec7dad2ff`
+at source, PVC and in the guest. The VM was restarted to attach it without
+altering cluster-wide hotplug settings; both transfer disks were read-only in
+the guest. The addon remained stopped and its PG16 control data reported
+`shut down`.
+
+The operator copied the Supervisor-restored PG16 cluster and synthetic
+filestore into a separate test directory; the original addon data and both
+backup files were retained. A Docker container based on the same Odoo 0.4.2
+image ran with `--network none`, a read-only root, dropped capabilities,
+2 GiB memory, 1.5 CPUs and a 160 PID limit. Only this new test directory and
+the read-only PG17 tools were mounted. The copy's PG16 authentication was
+changed to trust only for this private test. PG16.15 and a new PG17.12 were
+started on distinct container-local loopback ports. The actual
+`pg16_to_pg17_logical.py` completed with exit 0, reporting 2 roles and 3
+databases, no cutover, and a retained bootstrap role.
+
+Odoo 18 from the image connected to the migrated PG17 database and read the
+original synthetic partner and attachment using ORM (`PG17_ODOO_VERIFY_EXIT=0`).
+The target reported PostgreSQL 17.12 and one expected partner. Both PG
+servers were cleanly stopped, the test container removed, and the synthetic
+addon remained stopped. The two native archive hashes still matched. The
+retained migration directory occupied about 154 MiB; the test VM had about
+17 GiB available. The SQL dump and bootstrap role are retained and must not
+be treated as a production-ready upgrade artifact.
+
+This is a combined real Supervisor restore and real PostgreSQL migration
+using synthetic Odoo 0.4.2 data, followed by an Odoo ORM read. It does not
+prove automatic addon upgrade, Supervisor-driven migration, rollback after
+target writes, live or customer data safety, Odoo 0.4.13, all addons or ARM.
+The archived backups and test copy remain in one VM storage failure domain.
