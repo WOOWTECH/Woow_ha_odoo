@@ -1,0 +1,11 @@
+# Base image must already contain Python 3, bash, PG16 and PG17 at /opt/pg{16,17}.
+# No RUN, package fetch, or network is involved in this build.
+ARG PG_LAB_IMAGE
+FROM ${PG_LAB_IMAGE}
+COPY odoo18ce/tools/pg16_to_pg17_logical.py /opt/pg17-e2e/tools/
+COPY odoo18ce/tools/pg17_cutover_candidate.py /opt/pg17-e2e/tools/
+COPY odoo18ce/rootfs/usr/local/lib/postgres-layout.sh /opt/pg17-e2e/rootfs/usr/local/lib/
+COPY odoo18ce/tests/pg17_offline_e2e.py /opt/pg17-e2e/tests/
+USER 65532:65532
+WORKDIR /tmp
+ENTRYPOINT ["timeout", "--signal=TERM", "--kill-after=10s", "600s", "python3", "/opt/pg17-e2e/tests/pg17_offline_e2e.py", "--pg16-bin", "/opt/pg16/bin", "--pg17-bin", "/opt/pg17/bin", "--synthetic-only"]
