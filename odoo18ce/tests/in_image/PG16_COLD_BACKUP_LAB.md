@@ -40,6 +40,35 @@ The archive and the source share one tmpfs: this does not demonstrate a
 separate storage failure domain. The Python archive extractor is only for the
 archive this test generates; it is not safe as a production restore tool.
 
+## Synthetic evidence link
+
+The freshly generated outer archive must be an owned, private, single-link
+regular file of at most 128 MiB. The lab opens it once without following links,
+checks its identity and SHA-256 around the source preflight and both the
+damaged and valid extractions, and uses that same open file for each operation.
+It refuses a changed or replaced file and does not emit a success record on
+failure. The valid extraction is actually started as PG16 and the fixed synthetic
+rows, sequence, attachment metadata/content and addon manifest are checked.
+Only after PG16 is stopped and synthetic scratch cleanup succeeds does the lab
+print one `SYNTHETIC_LAB_EVIDENCE` JSON line. It includes the per-run archive
+digest/size, preflight file digest, PG16 version/binary digest, lab script digest,
+preflight file count and the checks completed. `scope` is `synthetic-lab-only`
+and `authorizes_migration` is always `false`; no database content or credential
+is included. Output exists only in the test logs; the synthetic archive itself
+is removed with the private scratch, so the digest cannot later substitute for
+retaining and independently restoring a backup.
+
+This record is an unauthenticated self-report, not a production backup
+certificate or a receipt consumed by the coordinator. Digest and file metadata
+checks do not fence malicious same-UID writers, prove a stable filesystem, bind
+the preflight's imported dependencies or image provenance, or prove a separate
+storage fault domain. The synthetic source and temporary restore are in the same
+container, and these checks cover only the specified synthetic rows and files;
+they do not prove full Odoo, Supervisor restore, PG16→17 migration, or arbitrary
+backup recoverability. The only accepted source is freshly created by this lab:
+never copy customer data into it. The new evidence link has not been run with
+real PG16; earlier HAOS execution below applies to the previous revision only.
+
 ## Example on an isolated runner
 
 The HA Odoo 0.4.2 image ID below contains PG16. Import that already verified
@@ -80,8 +109,8 @@ test -z "$(docker ps -aq --no-trunc --filter "id=$container_id")"
 
 The `trap` removes **only this container ID** and its anonymous volumes on
 success, failure or timeout. The container's `/tmp` is discarded with it.
-When the script runs, record its `preflight_sha256`, image identity, exit code,
-four PASS lines and cleanup check. A `timeout` or a container crash is a
+When the script runs, record its `SYNTHETIC_LAB_EVIDENCE` line, image identity,
+exit code, four PASS lines and cleanup check. A `timeout` or a container crash is a
 failure, not a passed test. The image's `postgres` user, Python version and
 the PG16 binary paths must be checked if a different image is used.
 

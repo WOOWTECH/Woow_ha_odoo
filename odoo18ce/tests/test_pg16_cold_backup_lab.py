@@ -1,5 +1,6 @@
 """Lightweight harness tests: no database subprocesses are started."""
 import importlib.util
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -70,7 +71,8 @@ assert sys.path == before, 'test import leaked a tools path'
             result = backup.verify_archive(stream, path.stat().st_size, lab.SLUG, self.data, self.share, lab.BACKUP)
         self.assertEqual(result['verified_files'], 4)
         dest = self.root / 'restore'
-        lab.extract_generated(path, dest)
+        with path.open('rb') as stream:
+            lab.extract_generated(stream, dest)
         self.assertEqual((dest / 'data/odoo/filestore/value').read_bytes(), b'synthetic file')
         self.assertEqual((dest / 'share/odoo_addons/module').read_text(), 'synthetic')
 
@@ -94,7 +96,8 @@ assert sys.path == before, 'test import leaked a tools path'
                     outer.addfile(entry, io.BytesIO(app))
                 with patch.object(lab, 'MAX_RESTORE_BYTES', 1 if kind == 'large' else lab.MAX_RESTORE_BYTES):
                     with self.assertRaises(lab.LabFailure):
-                        lab.extract_generated(outer_path, self.root / ('restore-' + kind))
+                        with outer_path.open('rb') as stream:
+                            lab.extract_generated(stream, self.root / ('restore-' + kind))
         self.assertFalse((self.root / 'escape').exists())
 
     def test_preflight_refuses_missing_or_modified_data(self):
@@ -102,6 +105,178 @@ assert sys.path == before, 'test import leaked a tools path'
         (self.data / 'odoo/filestore/value').write_bytes(b'changed')
         with path.open('rb') as stream, self.assertRaises(backup.Refused):
             backup.verify_archive(stream, path.stat().st_size, lab.SLUG, self.data, self.share, lab.BACKUP)
+
+    def test_same_archive_is_bound_to_preflight_and_each_extraction(self):
+        path = lab.make_archive(self.data, self.share, self.root)
+        with lab.SyntheticArchive(path) as bound:
+            self.assertEqual(bound.sha256, hashlib.sha256(path.read_bytes()).hexdigest())
+            with self.assertRaisesRegex(lab.LabFailure, 'preflight required'):
+                bound.extract(self.root / 'unverified')
+            self.assertEqual(bound.preflight(backup, self.data, self.share), 4)
+            bound.extract(self.root / 'one')
+            bound.extract(self.root / 'two')
+            self.assertEqual((self.root / 'two/data/odoo/filestore/value').read_bytes(), b'synthetic file')
+        self.assertFalse((self.root / 'unverified').exists())
+
+    def test_archive_mutated_or_replaced_after_preflight_refuses_extract(self):
+        for change in ('mutated', 'replaced'):
+            with self.subTest(change=change):
+                path = lab.make_archive(self.data, self.share, self.root)
+                with lab.SyntheticArchive(path) as bound:
+                    bound.preflight(backup, self.data, self.share)
+                    if change == 'mutated':
+                        with path.open('r+b') as stream:
+                            stream.seek(128); stream.write(b'X')
+                    else:
+                        replacement = self.root / 'replacement'
+                        replacement.write_bytes(path.read_bytes())
+                        os.replace(replacement, path)
+                    with self.assertRaisesRegex(lab.LabFailure, 'archive changed'):
+                        bound.extract(self.root / ('restore-' + change))
+                    self.assertFalse((self.root / ('restore-' + change)).exists())
+
+    def test_archive_changed_during_preflight_or_extraction_refuses_evidence(self):
+        for stage in ('preflight', 'extract'):
+            with self.subTest(stage=stage):
+                path = lab.make_archive(self.data, self.share, self.root)
+                def change():
+                    with path.open('ab') as stream:
+                        stream.write(b'changed')
+                class ChangingPreflight:
+                    def verify_archive(self, *args):
+                        result = backup.verify_archive(*args)
+                        change()
+                        return result
+                with lab.SyntheticArchive(path) as bound:
+                    if stage == 'preflight':
+                        with self.assertRaisesRegex(lab.LabFailure, 'archive changed'):
+                            bound.preflight(ChangingPreflight(), self.data, self.share)
+                        self.assertFalse(bound.verified)
+                    else:
+                        bound.preflight(backup, self.data, self.share)
+                        real_extract = lab.extract_generated
+                        def patched(stream, dest):
+                            real_extract(stream, dest)
+                            change()
+                        with patch.object(lab, 'extract_generated', side_effect=patched):
+                            with self.assertRaisesRegex(lab.LabFailure, 'archive changed'):
+                                bound.extract(self.root / 'partial')
+
+    def test_bound_archive_refuses_links_nonprivate_and_oversized(self):
+        path = lab.make_archive(self.data, self.share, self.root)
+        link = self.root / 'link'; link.symlink_to(path)
+        with self.assertRaises(OSError):
+            with lab.SyntheticArchive(link):
+                pass
+        hardlink = self.root / 'hardlink'; os.link(path, hardlink)
+        with self.assertRaisesRegex(lab.LabFailure, 'not private'):
+            with lab.SyntheticArchive(path):
+                pass
+        hardlink.unlink()
+        path.chmod(0o644)
+        with self.assertRaisesRegex(lab.LabFailure, 'not private'):
+            with lab.SyntheticArchive(path):
+                pass
+        path.chmod(0o600)
+        with patch.object(lab, 'MAX_ARCHIVE_BYTES', 1):
+            with self.assertRaisesRegex(lab.LabFailure, 'not private'):
+                with lab.SyntheticArchive(path):
+                    pass
+
+    def test_invalid_preflight_receipt_cannot_enable_extraction(self):
+        path = lab.make_archive(self.data, self.share, self.root)
+        class InvalidPreflight:
+            def verify_archive(self, *_args):
+                return {'verified_files': True, 'addon': lab.SLUG}
+        with lab.SyntheticArchive(path) as bound:
+            bound.preflight(backup, self.data, self.share)
+            with self.assertRaisesRegex(lab.LabFailure, 'invalid result'):
+                bound.preflight(InvalidPreflight(), self.data, self.share)
+            with self.assertRaisesRegex(lab.LabFailure, 'preflight required'):
+                bound.extract(self.root / 'restore')
+
+    def test_mock_pg_orchestration_produces_only_scoped_evidence(self):
+        work = self.root / 'synthetic-lab'; work.mkdir()
+        calls = []
+        def fake_run(args, **_kwargs):
+            command = Path(args[0]).name
+            if command == 'postgres':
+                return 'postgres (PostgreSQL) 16.15 (synthetic test)'
+            if command == 'initdb':
+                cluster = Path(args[2])
+                (cluster / 'global').mkdir(parents=True)
+                (cluster / 'global/pg_control').write_bytes(b'synthetic')
+                (cluster / 'PG_VERSION').write_text('16\n')
+                return ''
+            raise AssertionError(command)
+        def fake_psql(_sock, _db, sql):
+            if sql.startswith('SELECT id, value'): return '1|synthetic alpha\n2|synthetic beta'
+            if sql.startswith('SELECT last_value'): return '50|t'
+            if sql.startswith('SELECT name, digest'):
+                return lab.ATTACHMENT[:2] + '/' + lab.ATTACHMENT + '|' + lab.ATTACHMENT + '|' + str(len(lab.PAYLOAD))
+            return ''
+        def fake_ctl(cluster, _sock, action):
+            calls.append((str(cluster), action))
+        with patch.object(lab, 'run', side_effect=fake_run), \
+             patch.object(lab, 'ctl', side_effect=fake_ctl), \
+             patch.object(lab, 'psql', side_effect=fake_psql), \
+             patch.object(lab, 'assert_cold'), patch.object(lab, 'check_damaged_cluster'), \
+             patch.object(lab, 'load_preflight', return_value=(backup, 'c' * 64)), \
+             patch.object(lab, 'file_digest', return_value='a' * 64), redirect_stdout(io.StringIO()):
+            result = lab.exercise(work)
+        self.assertEqual([action for _, action in calls], ['start', 'stop', 'start', 'stop'])
+        self.assertEqual(result['scope'], 'synthetic-lab-only')
+        self.assertIs(result['authorizes_migration'], False)
+        self.assertEqual(result['archive_sha256'], hashlib.sha256((work / 'backup.tar').read_bytes()).hexdigest())
+        self.assertEqual(result['postgres_version'], '16.15')
+        self.assertIn('restored_pg16_stopped', result['checks'])
+
+    def test_evidence_emitted_only_after_cleanup_success(self):
+        result = {'schema': 'synthetic-pg16-cold-restore-v1', 'authorizes_migration': False}
+        for cleanup_ok in (True, False):
+            with self.subTest(cleanup_ok=cleanup_ok):
+                work = self.root / ('work-' + str(cleanup_ok)); work.mkdir()
+                output, errors = io.StringIO(), io.StringIO()
+                with patch.object(lab, 'require_isolation'), \
+                     patch.object(lab.tempfile, 'mkdtemp', return_value=str(work)), \
+                     patch.object(lab, 'exercise', return_value=result), \
+                     patch.object(lab, 'cleanup_clusters', return_value=cleanup_ok), \
+                     redirect_stdout(output), redirect_stderr(errors):
+                    if cleanup_ok:
+                        lab.main()
+                        self.assertIn('SYNTHETIC_LAB_EVIDENCE ', output.getvalue())
+                        self.assertIn('"authorizes_migration":false', output.getvalue())
+                    else:
+                        with self.assertRaisesRegex(lab.LabFailure, 'cleanup incomplete'):
+                            lab.main()
+                        self.assertNotIn('SYNTHETIC_LAB_EVIDENCE ', output.getvalue())
+                        self.assertTrue(work.exists())
+
+    def test_failed_database_check_never_emits_evidence(self):
+        work = self.root / 'work'; work.mkdir()
+        output = io.StringIO()
+        with patch.object(lab, 'require_isolation'), \
+             patch.object(lab.tempfile, 'mkdtemp', return_value=str(work)), \
+             patch.object(lab, 'exercise', side_effect=lab.LabFailure('restored rows mismatch')), \
+             patch.object(lab, 'cleanup_clusters', return_value=True), redirect_stdout(output):
+            with self.assertRaisesRegex(lab.LabFailure, 'restored rows mismatch'):
+                lab.main()
+        self.assertNotIn('SYNTHETIC_LAB_EVIDENCE ', output.getvalue())
+        self.assertFalse(work.exists())
+
+    def test_scratch_removal_failure_never_emits_evidence(self):
+        work = self.root / 'work'; work.mkdir()
+        output = io.StringIO()
+        with patch.object(lab, 'require_isolation'), \
+             patch.object(lab.tempfile, 'mkdtemp', return_value=str(work)), \
+             patch.object(lab, 'exercise', return_value={'authorizes_migration': False}), \
+             patch.object(lab, 'cleanup_clusters', return_value=True), \
+             patch.object(lab.shutil, 'rmtree', side_effect=OSError('synthetic cleanup failure')), \
+             redirect_stdout(output):
+            with self.assertRaisesRegex(OSError, 'synthetic cleanup failure'):
+                lab.main()
+        self.assertNotIn('SYNTHETIC_LAB_EVIDENCE ', output.getvalue())
+        self.assertTrue(work.exists())
 
     def test_cold_check_refuses_pid_and_unclean_state_without_starting_pg(self):
         cluster = self.data / 'postgres'
