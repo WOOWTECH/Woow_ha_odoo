@@ -2,6 +2,9 @@
 
 Artifact provenance, reproducible synthetic PG17 checks, and the proposed
 future backup-copy isolation plan are in [PG17_BACKUP_COPY_PLAN.md](PG17_BACKUP_COPY_PLAN.md).
+The separate, default-disabled durable coordination model is documented in
+[PG17_SYNTHETIC_COORDINATOR.md](PG17_SYNTHETIC_COORDINATOR.md); it performs no
+real migration or Supervisor action and does not enable the addon startup.
 The separate experimental ORM read probe and its required isolation are
 documented in [ORM_PROBE.md](ORM_PROBE.md).
 
