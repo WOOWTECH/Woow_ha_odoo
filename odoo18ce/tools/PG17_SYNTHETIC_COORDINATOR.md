@@ -26,6 +26,10 @@ messages, backups or source paths. An unfinished action remains
 `in_progress`; a failure is terminal and retained. Nothing automatically
 retries, rolls back, clears a failure, or proceeds after restart. A failed or
 interrupted initialization is retained rather than adopted or deleted.
+The complete expected SQLite schema and event history are checked within one
+transaction; extra tables, indexes, views or triggers and altered table
+definitions cause refusal. A transition also rechecks the resulting history
+before commit. This detects unexpected local state, not deliberate tampering.
 
 The stages model source quiescence, cold-backup submission, cold-backup
 completion plus restore verification, logical conversion, application
@@ -60,6 +64,21 @@ is not signed, tamper-resistant, a distributed lease, or safe against a
 malicious same-UID process. An in-progress synthetic event has no worker
 ownership and no automatic liveness detection. It does not prove that an actual
 external action occurred or did not occur. Do not use this on customer data.
+
+Each state directory is independent: neither SQLite nor this experiment
+enforces a global `max_in_flight=1` across directories or workers. It also has
+no batch controller, capacity preflight, public route/MCP or permissions checks,
+backup schedule boundary checks, or proof of a sole active writer/scheduler.
+`synthetic_complete` cannot authorize starting another real migration. Any
+future real migration must enforce the host's sequential migration policy:
+complete and verify backup/restore, destination data and application, public
+routes/MCP, permissions, and the sole active writer/scheduler before the next
+item. Stop on failure, `needs_attention`, or unknown outcome. Preflight capacity
+for the current service and its dependencies and recalculate for each item;
+required databases and backup schedules remain within that service's migration
+boundary. Retained source and backup occupancy must be reported separately; no
+automatic deletion or reduction of replica/minimum-free safeguards is
+authorized by this model.
 
 ## Small synthetic example
 

@@ -18,6 +18,8 @@ STAGES = ('source_quiescence', 'cold_backup_submission', 'cold_backup_completion
           'logical_conversion', 'application_validation', 'cutover')
 FAILURES = ('verification_failed', 'operation_failed', 'outcome_unknown')
 INITIAL = (0, 'initial', STAGES[0], 'ready', '')
+SCHEMA = ('CREATE TABLE events (revision INTEGER PRIMARY KEY, action TEXT NOT NULL, '
+          'stage TEXT NOT NULL, status TEXT NOT NULL, code TEXT NOT NULL)')
 
 
 class Refused(Exception):
@@ -82,11 +84,10 @@ def _next(current, action, stage, code):
 
 
 def _history(conn):
-    tables = conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()
-    if tables != [('events',)]:
-        raise Refused('unexpected coordinator schema')
-    columns = conn.execute('PRAGMA table_info(events)').fetchall()
-    if [row[1] for row in columns] != ['revision', 'action', 'stage', 'status', 'code']:
+    # A trigger or a modified table can change an apparently valid insert, so
+    # validate the entire expected schema, not just table and column names.
+    schema = conn.execute('SELECT type, name, tbl_name, sql FROM sqlite_master').fetchall()
+    if schema != [('table', 'events', 'events', SCHEMA)]:
         raise Refused('unexpected coordinator schema')
     rows = conn.execute('SELECT revision, action, stage, status, code FROM events ORDER BY revision LIMIT ?',
                         (2 + 2 * len(STAGES),)).fetchall()
@@ -132,12 +133,12 @@ def initialize(directory, *, synthetic_only=False):
     conn = _connect(_database(directory))
     try:
         conn.execute('BEGIN IMMEDIATE')
-        conn.execute('CREATE TABLE events (revision INTEGER PRIMARY KEY, action TEXT NOT NULL, '
-                     'stage TEXT NOT NULL, status TEXT NOT NULL, code TEXT NOT NULL)')
+        conn.execute(SCHEMA)
         conn.execute('INSERT INTO events VALUES (?, ?, ?, ?, ?)', INITIAL)
+        current = _history(conn)
         conn.execute('COMMIT')
         _sync_dir(directory)
-        return _view(_history(conn))
+        return _view(current)
     finally:
         conn.close()
 
@@ -145,7 +146,11 @@ def initialize(directory, *, synthetic_only=False):
 def status(directory):
     conn = _connect(_database(directory))
     try:
-        return _view(_history(conn))
+        # Schema and history must be read from the same SQLite snapshot.
+        conn.execute('BEGIN')
+        current = _history(conn)
+        conn.execute('COMMIT')
+        return _view(current)
     finally:
         conn.close()
 
@@ -164,8 +169,11 @@ def transition(directory, action, stage, revision, *, code='', synthetic_only=Fa
         next_stage, next_status = _next(current, action, stage, code)
         conn.execute('INSERT INTO events VALUES (?, ?, ?, ?, ?)',
                      (revision + 1, action, stage, next_status, code))
+        expected = (revision + 1, action, next_stage, next_status, code)
+        if _history(conn) != expected:
+            raise Refused('unexpected coordinator history after transition')
         conn.execute('COMMIT')
-        return _view((revision + 1, action, next_stage, next_status, code))
+        return _view(expected)
     finally:
         # sqlite rolls back an uncommitted transaction on close, including errors.
         conn.close()

@@ -181,6 +181,57 @@ def test_corrupt_history_and_linked_state_refuse_without_repair(tmp_path):
         coordinator.status(linked)
 
 
+@pytest.mark.parametrize('extra_schema', [
+    "CREATE TRIGGER tamper AFTER INSERT ON events BEGIN DELETE FROM events WHERE revision = NEW.revision; END",
+    'CREATE VIEW extra AS SELECT * FROM events',
+    'CREATE INDEX extra ON events (stage)',
+])
+def test_unexpected_schema_is_refused_before_transition(tmp_path, extra_schema):
+    directory, original = create(tmp_path)
+    db = directory / 'synthetic-coordinator.sqlite3'
+    with sqlite3.connect(db) as conn:
+        conn.execute(extra_schema)
+    before = db.read_bytes()
+    with pytest.raises(coordinator.Refused, match='schema'):
+        coordinator.status(directory)
+    with pytest.raises(coordinator.Refused, match='schema'):
+        move(directory, 'start', original)
+    assert db.read_bytes() == before
+
+
+def test_modified_table_definition_is_refused(tmp_path):
+    directory, original = create(tmp_path)
+    db = directory / 'synthetic-coordinator.sqlite3'
+    with sqlite3.connect(db) as conn:
+        conn.execute('ALTER TABLE events RENAME TO previous_events')
+        conn.execute('CREATE TABLE events (revision INTEGER, action TEXT, stage TEXT, status TEXT, code TEXT)')
+        conn.execute('INSERT INTO events SELECT * FROM previous_events')
+        conn.execute('DROP TABLE previous_events')
+    before = db.read_bytes()
+    with pytest.raises(coordinator.Refused, match='schema'):
+        move(directory, 'start', original)
+    assert db.read_bytes() == before
+
+
+def test_unexpected_post_insert_history_rolls_back(tmp_path, monkeypatch):
+    directory, original = create(tmp_path)
+    read_history = coordinator._history
+    calls = 0
+
+    def simulate_unexpected_change(conn):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            conn.execute('DELETE FROM events WHERE revision = 1')
+        return read_history(conn)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(coordinator, '_history', simulate_unexpected_change)
+        with pytest.raises(coordinator.Refused, match='after transition'):
+            move(directory, 'start', original)
+    assert coordinator.status(directory) == original
+
+
 def test_cli_never_accepts_real_verification_or_prints_secrets(tmp_path):
     secret = 'password=synthetic-secret'
     result = subprocess.run([sys.executable, str(TOOL), 'init', '--state-dir', str(tmp_path / 'x'),
