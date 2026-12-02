@@ -63,3 +63,7 @@ exit code 143. The planned subsequent backup was **not submitted**; no
 conclusion can be drawn about cold backup behavior for an already-stopped
 Odoo addon. The synthetic addon was left stopped for investigation and the
 existing backup retained. This is not an observation of the real Odoo addon.
+Read-only inspection of the installed Supervisor 2026.11.0 source showed that
+its Docker monitor classifies a nonzero exit as `ContainerState.FAILED`, and
+the app state derives `ERROR` from that classification. This matches the
+observed exit 143 and error state; it is not proof about Odoo shutdown.
