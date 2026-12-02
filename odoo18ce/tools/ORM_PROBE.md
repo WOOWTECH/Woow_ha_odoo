@@ -133,3 +133,35 @@ required for stronger containment, and timeout/crash cleanup must include the
 whole VM/container. These results do not establish compatibility with the HAOS
 image, customer addons or real backups; they do not validate Supervisor,
 attachments, HTTP, business workflows, or PaaS acceptance.
+
+### Synthetic attachment consistency extension
+
+The opt-in application test now creates a fixed binary `ir.attachment` linked
+to its synthetic partner. On each ORM read it requires the correct partner
+link, Odoo `file_size`, `checksum`, `store_fname` and raw content, and compares
+the bytes read from the expected fixed synthetic filestore path. The direct
+file read is bounded to the fixture's length plus one byte. It deliberately
+does not derive a path from a database value. Separate synthetic cases remove
+or corrupt the file, require failure, restore it, and require success. This is
+important because Odoo's `_file_read` can return empty bytes when a file is
+missing; successfully loading a registry or finding an attachment row alone
+is not evidence that its file exists or matches.
+
+The lightweight `tests/test_synthetic_odoo_attachment.py` checks these
+invariants, including a fake-runtime exercise of the embedded ORM program. It
+does not start or import Odoo or PostgreSQL and does not prove real ORM or
+filestore behavior. The extended real Odoo/PG17 test was **not run** after this
+change due to host resource constraints; its previous six-pass result predates
+the attachment extension and must not be attributed to it.
+
+There is still no automated PG16→PG17 Odoo+filestore test in this exercise.
+The logical migration helper copies databases but not filestore, and its
+loopback TCP requirement does not fit the existing Unix-only synthetic Odoo
+harness as-is. A future end-to-end test needs disposable PG16 and PG17 servers,
+a fenced source, a separately copied synthetic filestore, safe private network
+isolation, the real Odoo test and missing/corrupt-file injection against the
+restored target. It must demonstrate that PG16 source and original filestore
+remain intact, and account for failed/partial target cleanup. Never use a real
+backup, customer addon or the disabled real-data probe for this test. Successful
+synthetic checks would still not establish backup recoverability, Supervisor
+behavior or production readiness.

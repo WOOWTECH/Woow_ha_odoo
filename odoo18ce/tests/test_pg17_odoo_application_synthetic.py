@@ -13,6 +13,7 @@ import time
 import pytest
 
 from test_pg17_orm_real import restrict_synthetic_pg_network
+from synthetic_odoo_attachment import CONTENT, STORE_FNAME
 
 PG = os.environ.get('SYNTHETIC_PG17_BIN')
 PGLIB = os.environ.get('SYNTHETIC_PG17_LIB')
@@ -43,7 +44,9 @@ import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location('probe_filter', sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m.restrict_sockets()
-root, sock, data, db, user, mode = sys.argv[2:]
+root, sock, data, db, user, mode, fixture_path = sys.argv[2:]
+fixture_spec = importlib.util.spec_from_file_location('synthetic_fixture', fixture_path)
+fixture = importlib.util.module_from_spec(fixture_spec); fixture_spec.loader.exec_module(fixture)
 sys.path.insert(0, root)
 try:
     import odoo
@@ -57,7 +60,9 @@ try:
     with registry.cursor() as cr:
         env = odoo.api.Environment(cr, odoo.SUPERUSER_ID, {})
         if mode == 'seed':
-            env['res.partner'].create({'name': 'synthetic application fixture 824701'})
+            partner = env['res.partner'].create({'name': 'synthetic application fixture 824701'})
+            env['ir.attachment'].create({'name': fixture.NAME, 'type': 'binary', 'raw': fixture.CONTENT,
+                                         'res_model': 'res.partner', 'res_id': partner.id})
             cr.commit()
         else:
             cr.execute('SET TRANSACTION READ ONLY')
@@ -65,6 +70,16 @@ try:
             assert cr.fetchone() == ('synthetic_reader', 'on')
             found = env['res.partner'].search([('name', '=', 'synthetic application fixture 824701')])
             assert len(found) == 1 and found.read(['name'])[0]['name'] == 'synthetic application fixture 824701'
+            attach = env['ir.attachment'].search([('name', '=', fixture.NAME)])
+            assert len(attach) == 1
+            record = {key: getattr(attach, key) for key in ('name', 'res_model', 'res_id', 'file_size',
+                                                            'checksum', 'store_fname', 'raw')}
+            # Fixed synthetic path; never follow a path supplied by a DB record.
+            import pathlib
+            path = pathlib.Path(data) / 'filestore' / 'synthetic_app' / fixture.STORE_FNAME
+            with path.open('rb') as f:
+                disk = f.read(len(fixture.CONTENT) + 1)
+            assert fixture.attachment_matches(record, found.id, disk)
             cr.rollback()
     print('ok')
 except BaseException:
@@ -164,7 +179,8 @@ def lab():
 
 def orm(lab, db, user, mode, timeout=90):
     return isolated_run([ODOOPY, '-B', '-I', '-c', ORM_CHILD, PROBE, lab['root'], lab['sock'],
-                         lab['scratch'], db, user, mode], lab['env'], timeout)
+                         lab['scratch'], db, user, mode, Path(__file__).with_name('synthetic_odoo_attachment.py')],
+                        lab['env'], timeout)
 
 
 def test_application_starts_and_reads_synthetic_record(lab):
@@ -205,6 +221,21 @@ def test_revoked_read_fails_and_grant_restoration_recovers(lab):
             with conn.cursor() as cur:
                 cur.execute('GRANT SELECT ON res_partner TO synthetic_reader')
         conn.close()
+    assert orm(lab, 'synthetic_app', 'synthetic_reader', 'read') == (0, 'ok\n')
+
+
+@pytest.mark.parametrize('failure', ['missing', 'corrupt'])
+def test_missing_or_corrupt_synthetic_attachment_fails_then_recovers(lab, failure):
+    path = lab['scratch'] / 'filestore' / 'synthetic_app' / STORE_FNAME
+    assert path.read_bytes() == CONTENT
+    try:
+        if failure == 'missing':
+            path.unlink()
+        else:
+            path.write_bytes(b'corrupted synthetic attachment')
+        assert orm(lab, 'synthetic_app', 'synthetic_reader', 'read') == (1, 'error\n')
+    finally:
+        path.write_bytes(CONTENT)
     assert orm(lab, 'synthetic_app', 'synthetic_reader', 'read') == (0, 'ok\n')
 
 
