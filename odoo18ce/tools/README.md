@@ -1,5 +1,8 @@
 # Experimental PostgreSQL 16 → 17 logical migration
 
+Artifact provenance, reproducible synthetic PG17 checks, and the proposed
+future backup-copy isolation plan are in [PG17_BACKUP_COPY_PLAN.md](PG17_BACKUP_COPY_PLAN.md).
+
 The draft addon starts PG17 only for new or existing PG17 clusters. It fails
 closed on PG16 and known migration remnants; this helper is not wired into
 startup. In particular, it is not a procedure for bypassing that guard.
