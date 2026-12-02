@@ -218,7 +218,7 @@ user. After the fixture was changed to create and verify a separate synthetic
 owner, the remote run above passed. Any new failure or timeout must be reported
 as such.
 
-### PG16 cold restored copy → PG17 → Odoo (new, not yet run)
+### PG16 cold restored copy → PG17 → Odoo
 
 Add `--cold-restore` to the same isolated Odoo test. The harness stops its new
 PG16, uses the existing synthetic cold lab's archive generator and bounded
@@ -257,8 +257,14 @@ container's `--init`/`--rm` handle abnormal termination.
 Require exit 0 and a final `PASS` containing both `Odoo ORM and filestore
 synthetic checks` and `synthetic PG16 cold archive restored and original
 retained`. A refusal, timeout, missing line, or container resource failure is
-not a pass. The new cold-restore combination has only lightweight local tests;
-the earlier HAOS evidence above does **not** cover it. The synthetic archive
-and extractor are not Supervisor's native backup/restore, and this does not
-establish a separate backup fault domain, test real addons or customer data,
-or authorize an HA upgrade or production rollback.
+not a pass. On 2026-12-02, the HAOS no-network container described above ran
+this mode at commit `1560208`: PG16.15, staged PG17.12, the pinned Odoo source,
+3.5 GiB memory, 1.5 CPUs, a 3 GiB private tmpfs and no bind mounts. Exit status
+was zero with both required phrases in the final `PASS`; the container was
+removed and the existing Odoo retained its original start time. Following the
+cold archive API changes, the combined test was rerun at commit `6bf8b01` with
+the same isolation and passed again; the test container was removed and the
+existing Odoo start time was unchanged. The synthetic archive and extractor
+are not Supervisor's native backup/restore, and this does not establish a
+separate backup fault domain, test real addons or customer data, or authorize
+an HA upgrade or production rollback.

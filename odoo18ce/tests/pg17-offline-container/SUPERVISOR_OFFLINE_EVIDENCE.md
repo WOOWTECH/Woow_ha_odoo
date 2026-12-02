@@ -1,0 +1,56 @@
+# Native Supervisor synthetic backup and restore on isolated HAOS
+
+On 2026-12-02, the team started a new, disposable HAOS VM on the WOOW k3s
+KubeVirt installation. The guest had no network interface or vsock, no
+customer disk, no host bind mount, and no guest service exposed. KubeVirt's
+admitted VMI showed `autoattachPodInterface: false` and no networks or
+interfaces. Guest inspection showed only loopback and Docker's internal
+bridges/veths and no default route. The virt-launcher pod does have a cluster
+network and the Kubernetes console is an administrative channel: this is not a
+security boundary against cluster administrators or the hypervisor.
+
+The image was the official full HAOS 18.4 OVA QCOW2 with preloaded Home
+Assistant components, release `stable-7b5dd7264144d0965882290b9d2ae8b529672af9`.
+Its published `SHA256SUMS` was verified with Sigstore cosign using the official
+GitHub Actions issuer and exact workflow identity; the downloaded QCOW2 XZ
+matched SHA-256 `edf809ff03301c7732437559bce5a66354826e226fa7619e6608f0b687ac63c9`.
+The image was checked and converted to a fresh sparse 32 GiB raw disk. The
+running guest reported HAOS 18.4 and Supervisor 2026.11.0. This differs from
+HAOS 18.1 used by existing platform VMs and does not validate their versions.
+
+A new local addon `local_pg17_backup_synthetic` had no shared-folder maps and
+used `backup: cold`. Its startup created only `/data/synthetic-marker` with
+`synthetic-before-backup`. The addon image was derived solely from the HAOS
+full image's preloaded `amd64-hassio-cli:2026.10.1`; to serve it offline, a
+small read-only test registry bound only to guest `127.0.0.1:5000`. The guest
+has no external NIC. Supervisor installation required temporarily ignoring
+`internet_host`. All ignored job conditions were reset after installation.
+This bypass is for the disposable offline laboratory only, not an instruction
+for a real installation.
+
+1. Start the synthetic addon and verify the original marker.
+2. `ha backups new --app local_pg17_backup_synthetic --name pg17-synthetic-cold --filename pg17-synthetic-cold.tar` returned slug `3896a3a3` and job `697504abd3964606a32fcb2e1a6990c4`. Querying Supervisor's job manager showed `done: true`, progress 100 and no errors; backup information showed type partial, only the synthetic addon, and no selected folders. The addon returned to `started`.
+3. A second copy of the 10,240-byte archive was made on the same test disk. Both had SHA-256 `1e4aac0ff7a6c0d098bc20aacae173816ef80fe26c15be16cd683c09753aba56`. This is not an independent failure domain. The live synthetic marker was then changed to `synthetic-after-backup`.
+4. The first partial restore was refused because Supervisor had no internet. In this disposable guest only, `internet_host` and `internet_system` checks were temporarily ignored, then `ha backups restore 3896a3a3 --homeassistant=false --app local_pg17_backup_synthetic` returned job `5830b605e503466d9a9ceb34d712efd6`. The completed job and child jobs reported no errors. The marker was again `synthetic-before-backup`, the addon was `started`, and both archive hashes remained identical. `ha jobs reset` was run and `ignore_conditions: []` confirmed.
+
+The partial backup and restore job trees also reported Supervisor configuration
+backup/restore steps. A selective addon restore must therefore not be assumed
+to touch only its addon data. These commands were run on a disposable HAOS VM,
+not the existing HAOS installation. The VM is retained for continued work.
+
+This is **native Supervisor backup and restore**, but the addon was a simple
+synthetic fixture on the same VM. No Odoo database, file attachment, separate
+VM, production backup, encrypted backup, shared folder, PG upgrade or failure
+injection was involved. A successful CLI submission alone is not evidence of
+completion: inspect the job result and data after restart. Before relying on a
+real backup, test an independent restore and all data dependencies in a
+suitable isolated environment. No user-facing auto-upgrade is enabled.
+
+After the session restart, the VM was independently inspected read-only on
+2026-12-02. The Supervisor job list still reported both jobs and their child
+jobs done at 100% with no errors, `ignore_conditions: []`, and the synthetic
+addon in `started` state. Its marker still read `synthetic-before-backup`.
+The guest root filesystem had 24.3 GiB free. The separately prepared 8 GiB
+synthetic image PVC contained a 782 MiB `disk.img`; its contents and identity
+were not established by this check and it was not attached to the VM. The
+temporary read-only PVC inspection pod was removed.
