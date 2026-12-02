@@ -28,8 +28,8 @@ The three cutover confirmation flags are synthetic test inputs, **not** proof
 of a backup. The helper's source is trusted test-generated SQL. This does not
 restore an HA Supervisor backup, launch Odoo, exercise a real filestore,
 prove crash/power-loss durability, verify all Odoo addons or extensions, or
-fence other controllers. The distinct earlier `e47b8b9` exposure-intent draft
-is not an ancestor of this hold-epoch base and is not included in this test.
+fence other controllers. The test deliberately bypasses the normal startup
+gate to write to PG17; it does not exercise the exposure-intent action.
 
 ## Offline image prerequisites and execution
 
@@ -81,8 +81,28 @@ using the actual locations inside that verified image.
 
 ## Present evidence
 
-The host-side preflight tests use doubles and do not start PostgreSQL. The
-remote image has not been assembled or run for this commit: the shared host
-must not start PostgreSQL/Odoo or run this container. A successful remote result
-requires the exact command, image digest, PostgreSQL versions, exit status and
-`PASS` line to be recorded by the remote operator.
+The host-side preflight tests use doubles and do not start PostgreSQL.
+
+On 2026-12-02 this harness was run on HAOS inside a disposable Docker
+container based on the existing local Odoo image
+`sha256:8cc89a1e86186c7175095b1002803fa1eba9c65e450833fa3330cd90c9456da4`,
+with PG16.15 from the image and separately staged PG17.12 Bookworm binaries.
+The container used `--network none --read-only --init --cap-drop ALL`,
+`no-new-privileges`, no bind mounts, an executable private tmpfs, 2 GiB
+memory, one CPU and 200 PIDs. The source and binaries were copied into tmpfs;
+the harness ran as `postgres` with:
+
+```text
+python3 /tmp/odoo18ce/tests/pg17_offline_e2e.py --synthetic-only \
+  --pg16-bin /usr/lib/postgresql/16/bin --pg16-share /usr/share/postgresql/16 \
+  --pg17-bin /tmp/usr/lib/postgresql/17/bin --pg17-share /tmp/usr/share/postgresql/17
+PASS: helper failure + dirty target; migration data; interrupted cutover; PG17 write blocks rollback
+```
+
+The command exited 0. The first container attempt exited before running the
+test because the image's normal entrypoint overrode `sleep`; the successful
+attempt explicitly selected `sleep` as the entrypoint. Both test containers
+were removed. An independent check found the existing Odoo container still
+running with its original `2026-11-24T09:06:05.471914003Z` start time. This
+does not establish a customer-safe upgrade, real Supervisor recovery, real
+Odoo/filestore migration, exposure-intent behavior or power-loss durability.
