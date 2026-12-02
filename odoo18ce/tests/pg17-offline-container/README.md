@@ -110,8 +110,8 @@ Odoo/filestore migration, exposure-intent behavior or power-loss durability.
 ## Optional Odoo ORM and filestore extension
 
 The same harness now supports explicit `--with-odoo`. It creates an extra
-`synthetic_app` database on the new PG16, initializes only Odoo `base`, and
-uses the shared fixed synthetic fixture to create a `res.partner` and linked
+`synthetic_app` database owned by a dedicated `synthetic_odoo` login on the
+new PG16, initializes only Odoo `base` as that owner, and uses the shared fixed synthetic fixture to create a `res.partner` and linked
 `ir.attachment` via real ORM. After the Odoo writer exits, it verifies the
 source attachment and copies only the newly created synthetic filestore into a
 separate target directory, refusing links or special files. After the actual
@@ -120,8 +120,11 @@ via the private Unix socket and checks the partner, attachment link, metadata,
 ORM raw bytes and fixed-path filestore bytes. Missing and corrupt target-file
 injections must fail, then recover; source bytes must remain intact. It also
 rechecks the migrated attachment after the PG17-only write in the cutover test.
-The ORM read uses a database role granted SELECT and a read-only transaction;
-PostgreSQL default PUBLIC privileges are not revoked. No Odoo HTTP service,
+The owner is LOGIN but NOSUPERUSER, NOCREATEDB, NOCREATEROLE and NOREPLICATION;
+the harness checks this ownership and role state before and after migration.
+The ORM read uses a different database role granted SELECT and a read-only
+transaction; PostgreSQL default PUBLIC privileges are not revoked. `postgres`
+is used only for synthetic SQL administration, never as the Odoo account. No Odoo HTTP service,
 cron, customer addons, real backup or customer filestore is involved.
 
 Prepare a local base image containing **both** PostgreSQL majors and a trusted
@@ -195,3 +198,8 @@ stop and prepare a new disposable container; do not relax the checks. Require
 a zero exit and a final `PASS` line explicitly mentioning Odoo ORM and
 filestore, and capture the image digest and component versions.
 
+
+The first HAOS execution reported Odoo's refusal to run with database user
+`postgres`. The fixture now creates and verifies its separate synthetic owner;
+this fix has passed lightweight doubles only and still requires the remote
+Odoo/PG16→17 run. A new failure or a timeout must be reported as such.

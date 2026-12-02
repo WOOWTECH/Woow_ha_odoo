@@ -12,6 +12,7 @@ from synthetic_odoo_runtime import BOOTSTRAP, ORM_CHILD
 
 ODOO_COMMIT = '759e02af99868f9ed4bfa93d08ee7077173d92eb'
 DB = 'synthetic_app'
+ODOO_OWNER = 'synthetic_odoo'
 PROBE = Path(__file__).resolve().parents[1] / 'tools/pg17_orm_probe.py'
 FIXTURE = Path(__file__).with_name('synthetic_odoo_attachment.py')
 
@@ -70,18 +71,33 @@ class OdooFixture:
         if out != ('ok' if expected == 0 else 'error'):
             raise FixtureError('synthetic Odoo ORM result mismatch')
 
+    def _check_owner(self, server, admin):
+        count = self.sql(self.pgclient, server, admin, 'postgres',
+                         "SELECT count(*) FROM pg_database d JOIN pg_roles r ON r.oid=d.datdba "
+                         "WHERE d.datname='synthetic_app' AND r.rolname='synthetic_odoo' "
+                         "AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreatedb "
+                         "AND NOT r.rolcreaterole AND NOT r.rolreplication")
+        if count != '1':
+            raise FixtureError('synthetic Odoo database owner or privileges differ')
+
     def prepare(self, server):
-        self.sql(self.pgclient, server, 'postgres', 'postgres', 'CREATE DATABASE synthetic_app')
+        self.sql(self.pgclient, server, 'postgres', 'postgres',
+                 'CREATE ROLE synthetic_odoo LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION')
+        self.sql(self.pgclient, server, 'postgres', 'postgres',
+                 'CREATE DATABASE synthetic_app OWNER synthetic_odoo')
         self.sql(self.pgclient, server, 'postgres', 'postgres', 'CREATE ROLE synthetic_reader LOGIN')
+        self.sql(self.pgclient, server, 'postgres', 'postgres',
+                 'GRANT CONNECT ON DATABASE synthetic_app TO synthetic_reader')
+        self._check_owner(server, 'postgres')
         opts = ['--config=/dev/null', '--no-http', '--max-cron-threads=0', '--workers=0', '--load=base',
                 '--stop-after-init', '--without-demo=all', '--init=base', '-d', DB,
-                '--db_host=' + str(server.sockdir), '--db_port=' + str(server.number), '--db_user=postgres',
+                '--db_host=' + str(server.sockdir), '--db_port=' + str(server.number), '--db_user=' + ODOO_OWNER,
                 '--data-dir=' + str(self.src_data),
                 '--addons-path=' + str(self.root / 'odoo/addons') + ',' + str(self.root / 'addons'),
                 '--log-level=critical']
         self.invoke([self.python, '-B', '-I', '-c', BOOTSTRAP, PROBE, self.python, '-B',
                      self.root / 'odoo-bin', *opts], env=self.env, timeout=300)
-        self._orm(server, self.src_data, 'postgres', 'seed')
+        self._orm(server, self.src_data, ODOO_OWNER, 'seed')
         for statement in ('GRANT USAGE ON SCHEMA public TO synthetic_reader',
                           'GRANT SELECT ON ALL TABLES IN SCHEMA public TO synthetic_reader',
                           'GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO synthetic_reader'):
@@ -90,6 +106,7 @@ class OdooFixture:
         copy_synthetic_filestore(self.src_data / 'filestore' / DB, self.dst_data / 'filestore' / DB)
 
     def verify(self, server):
+        self._check_owner(server, 'ha_migration_lab')
         self._orm(server, self.dst_data, 'synthetic_reader', 'read')
         target = self.dst_data / 'filestore' / DB / STORE_FNAME
         source = self.src_data / 'filestore' / DB / STORE_FNAME

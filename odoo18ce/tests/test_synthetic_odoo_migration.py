@@ -48,16 +48,17 @@ def test_runtime_requires_clean_pinned_checkout(tmp_path):
 
 
 def test_fixture_calls_orm_and_restores_target_after_negative_checks(tmp_path):
-    calls, statements = [], []
+    calls, statements, init_calls = [], [], []
     server = SimpleNamespace(sockdir=tmp_path / 'sock', number=12345)
     def sql(_pg, _server, _user, db, statement):
-        statements.append((db, statement))
+        statements.append((_user, db, statement))
+        return '1' if statement.startswith('SELECT count(*) FROM pg_database') else ''
     fixture = None
     def invoke(argv, **options):
         if '-c' in argv and argv[argv.index('-c') + 1] == m.ORM_CHILD:
-            mode, data = argv[-3], Path(argv[-6])
+            mode, data, user = argv[-3], Path(argv[-6]), argv[-4]
             assert argv[-1] == server.number
-            calls.append((mode, options['expected'], data))
+            calls.append((mode, options['expected'], data, user))
             file = data / 'filestore' / m.DB / STORE_FNAME
             if mode == 'seed':
                 file.parent.mkdir(parents=True); file.write_bytes(CONTENT)
@@ -65,11 +66,20 @@ def test_fixture_calls_orm_and_restores_target_after_negative_checks(tmp_path):
             valid = file.exists() and file.read_bytes() == CONTENT
             assert valid == (options['expected'] == 0)
             return ('ok' if valid else 'error'), ''
+        init_calls.append(argv)
         return '', ''
     fixture = m.OdooFixture(tmp_path, tmp_path / 'python', tmp_path, {}, invoke, sql, tmp_path)
     fixture.prepare(server)
     fixture.verify(server)
     assert (fixture.src_data / 'filestore' / m.DB / STORE_FNAME).read_bytes() == CONTENT
     assert (fixture.dst_data / 'filestore' / m.DB / STORE_FNAME).read_bytes() == CONTENT
-    assert [expected for mode, expected, _ in calls if mode == 'read'] == [0, 0, 1, 1, 0]
-    assert any('CREATE DATABASE synthetic_app' in statement for _, statement in statements)
+    assert [expected for mode, expected, _, _ in calls if mode == 'read'] == [0, 0, 1, 1, 0]
+    assert len(init_calls) == 1 and '--db_user=synthetic_odoo' in init_calls[0]
+    assert '--db_user=postgres' not in init_calls[0]
+    assert [(mode, user) for mode, _, _, user in calls if mode == 'seed'] == [('seed', 'synthetic_odoo')]
+    assert all(user != 'postgres' for _, _, _, user in calls)
+    commands = [statement for _, _, statement in statements]
+    assert commands.index('CREATE ROLE synthetic_odoo LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION') < commands.index('CREATE DATABASE synthetic_app OWNER synthetic_odoo')
+    assert 'GRANT CONNECT ON DATABASE synthetic_app TO synthetic_reader' in commands
+    checks = [user for user, _, statement in statements if statement.startswith('SELECT count(*) FROM pg_database')]
+    assert checks == ['postgres', 'ha_migration_lab']
