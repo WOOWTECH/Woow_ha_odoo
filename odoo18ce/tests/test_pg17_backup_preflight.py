@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import pg17_cutover_candidate as cutover
+import pg17_lab_quiesce as quiesce
+
 spec = importlib.util.spec_from_file_location('backup_preflight', ROOT / 'tools/pg17_backup_preflight.py')
 backup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backup)
@@ -22,7 +27,9 @@ spec.loader.exec_module(backup)
 
 @pytest.fixture
 def source(tmp_path):
-    data = tmp_path / 'data'
+    lab = tmp_path / 'synthetic-lab-root'
+    quiesce.init_lab(lab)
+    data = lab / 'data'
     (data / 'postgres/global').mkdir(parents=True)
     (data / 'postgres/PG_VERSION').write_text('16\n')
     (data / 'postgres/global/pg_control').write_bytes(b'control')
@@ -30,7 +37,7 @@ def source(tmp_path):
     (data / 'odoo/filestore/synthetic/a').write_bytes(b'attachment')
     (data / 'addons/my_module').mkdir(parents=True)
     (data / 'addons/my_module/__manifest__.py').write_text('{}')
-    share = tmp_path / 'share/odoo_addons'
+    share = lab / 'share/odoo_addons'
     share.mkdir(parents=True)
     (share / 'module.py').write_text('synthetic')
     return data, share
@@ -181,9 +188,9 @@ def test_cli_requires_explicit_stopped_confirmation_before_opening_archive(sourc
 
 
 def test_cli_compares_synthetic_archive_without_changing_source(source, tmp_path):
-    backup_path = tmp_path / 'backup.tar'
+    backup_path = source[0].parent / 'backup.tar'
     backup_path.write_bytes(archive(source))
-    (source[0] / 'postgres-upgrade-hold').mkdir()
+    cutover.create_hold(source[0])
     result = subprocess.run([sys.executable, str(ROOT / 'tools/pg17_backup_preflight.py'),
         '--archive', str(backup_path), '--data-dir', str(source[0]), '--share-dir', str(source[1]),
         '--addon-slug', 'abc_odoo18ce', '--backup-slug', 'b1', '--confirm-lab-writers-stopped'],
@@ -194,13 +201,28 @@ def test_cli_compares_synthetic_archive_without_changing_source(source, tmp_path
     assert (source[0] / 'postgres-upgrade-hold').is_dir()
 
 
+def test_cli_comparison_requires_no_network(source, monkeypatch, capsys):
+    data, share = source
+    path = data.parent / 'backup.tar'
+    path.write_bytes(archive(source))
+    cutover.create_hold(data)
+    def no_socket(*args, **kwargs):
+        raise AssertionError('local lab CLI must not create a network socket')
+    monkeypatch.setattr(socket, 'socket', no_socket)
+    monkeypatch.setattr(sys, 'argv', ['preflight', '--archive', str(path), '--data-dir', str(data),
+        '--share-dir', str(share), '--addon-slug', 'abc_odoo18ce', '--backup-slug', 'b1',
+        '--confirm-lab-writers-stopped'])
+    assert backup.main() == 0
+    assert 'restore and migration remain unverified' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize('condition', ['no-hold', 'writer', 'migration', 'lock'])
 def test_cli_backup_inspection_requires_quiescent_held_state(source, tmp_path, condition):
-    backup_path = tmp_path / 'backup.tar'
+    backup_path = source[0].parent / 'backup.tar'
     backup_path.write_bytes(archive(source))
     data = source[0]
     if condition != 'no-hold':
-        (data / 'postgres-upgrade-hold').mkdir()
+        cutover.create_hold(data)
     if condition in ('writer', 'migration'):
         (data / ('postgres-lab-writer-active' if condition == 'writer' else 'postgres-migration')).mkdir()
     fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
@@ -214,6 +236,75 @@ def test_cli_backup_inspection_requires_quiescent_held_state(source, tmp_path, c
     finally:
         os.close(fd)
     assert result.returncode != 0
+    assert (data / 'postgres/global/pg_control').read_bytes() == b'control'
+
+
+@pytest.mark.parametrize('condition', ['no-lab-marker', 'outside-archive', 'outside-share',
+                                      'linked-share', 'linked-archive', 'hardlinked-archive', 'legacy-hold'])
+def test_cli_rejects_ambiguous_lab_boundary_and_hold(source, tmp_path, condition):
+    data, share = source
+    lab = data.parent
+    backup_path = lab / 'backup.tar'
+    backup_path.write_bytes(archive(source))
+    if condition == 'legacy-hold':
+        (data / 'postgres-upgrade-hold').mkdir()
+    else:
+        cutover.create_hold(data)
+    if condition == 'no-lab-marker':
+        (lab / 'synthetic-lab').unlink()
+    elif condition == 'outside-archive':
+        backup_path = tmp_path / 'outside.tar'
+        backup_path.write_bytes(b'outside sentinel')
+    elif condition == 'outside-share':
+        share = tmp_path / 'outside-share'
+        share.mkdir()
+    elif condition == 'linked-share':
+        share.rename(tmp_path / 'outside-share')
+        share.symlink_to(tmp_path / 'outside-share', target_is_directory=True)
+    elif condition == 'linked-archive':
+        backup_path.unlink()
+        backup_path.symlink_to(tmp_path / 'outside.tar')
+    elif condition == 'hardlinked-archive':
+        os.link(backup_path, tmp_path / 'outside.tar')
+    result = subprocess.run([sys.executable, str(ROOT / 'tools/pg17_backup_preflight.py'),
+        '--archive', str(backup_path), '--data-dir', str(data), '--share-dir', str(share),
+        '--addon-slug', 'abc_odoo18ce', '--backup-slug', 'b1', '--confirm-lab-writers-stopped'],
+        capture_output=True, text=True)
+    assert result.returncode != 0
+    assert 'content matched' not in result.stdout
+    assert (data / 'postgres/global/pg_control').read_bytes() == b'control'
+
+
+@pytest.mark.parametrize('mutation', ['epoch', 'directory'])
+def test_cli_rejects_hold_changed_by_another_process_during_comparison(source, monkeypatch, capsys, mutation):
+    data, share = source
+    path = data.parent / 'backup.tar'
+    path.write_bytes(archive(source))
+    cutover.create_hold(data)
+    original = backup.verify_archive
+    def compare_then_replace(*args, **kwargs):
+        result = original(*args, **kwargs)
+        script = '''
+import os, pathlib, sys
+hold = pathlib.Path(sys.argv[1]) / 'postgres-upgrade-hold'
+if sys.argv[2] == 'epoch':
+    (hold / 'identity').write_text('a' * 64 + '\\n')
+else:
+    hold.rename(hold.parent / 'previous-hold')
+    hold.mkdir()
+    (hold / 'identity').write_text('b' * 64 + '\\n')
+'''
+        subprocess.run([sys.executable, '-c', script, str(data), mutation], check=True)
+        return result
+    monkeypatch.setattr(backup, 'verify_archive', compare_then_replace)
+    monkeypatch.setattr(sys, 'argv', ['preflight', '--archive', str(path), '--data-dir', str(data),
+        '--share-dir', str(share), '--addon-slug', 'abc_odoo18ce', '--backup-slug', 'b1',
+        '--confirm-lab-writers-stopped'])
+    assert backup.main() == 1
+    output = capsys.readouterr()
+    assert 'hold changed' in output.err
+    assert 'content matched' not in output.out
+    assert path.is_file()
     assert (data / 'postgres/global/pg_control').read_bytes() == b'control'
 
 

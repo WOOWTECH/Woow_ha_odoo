@@ -44,8 +44,8 @@ upgrade hold and a random 256-bit laboratory epoch in its identity file. The
 hold and cutover commands refuse an incomplete or old empty hold; retain it
 for manual investigation. The backup CLI takes that lock and requires the hold, and the
 cutover tool takes that lock and requires both the hold and no writer marker.
-The backup CLI checks only the hold directory identity, not its epoch; its
-result is not a cutover authorization. The cutover journal binds the hold's device, inode and epoch, rechecking them
+The backup CLI checks the same hold identity including its epoch before and
+after comparison; its result is not a cutover authorization. The cutover journal binds the hold's device, inode and epoch, rechecking them
 before each move and before journal removal; a replaced hold or identity
 refuses recovery. The hold remains after `rollback`, `resume`, and `finish`, including when the
 cutover journal is removed. Thus restarting these cooperating lab processes
@@ -70,11 +70,15 @@ may also prevent matching an old device/inode after restart, which fails closed.
 ## Laboratory backup inspection
 
 `pg17_backup_preflight.py` is a **lab-only, read-only content comparison**,
-not installed in the image or called during startup. Its CLI requires an
-explicit local archive, source directories, addon and backup slugs, the
-laboratory hold and a statement that writers are stopped. It holds the data
-directory flock for the comparison and refuses an unresolved writer or
-migration marker. It supports only unencrypted
+not installed in the image or called during startup. Its CLI requires the
+private lab initialized by `pg17_lab_quiesce.py init`, with its `data` and
+`share/odoo_addons` directories and a single-link regular archive directly
+inside the lab. Linked share directories and archives, paths outside the lab,
+incomplete holds and legacy empty holds are refused. It also requires addon and
+backup slugs and a statement that writers are stopped. It holds the data
+directory flock and checks the same hold epoch before and after comparison,
+refusing an unresolved writer or migration marker. The CLI makes no network
+request. It supports only unencrypted
 Supervisor-style archives. It checks selected addon `/data` and
 `share/odoo_addons` files and mode bits against the source, metadata, missing
 components, duplicate or unsafe paths, gzip integrity and download length.
@@ -83,6 +87,12 @@ the compared trees, and backup exclusions inside PostgreSQL. The current
 `postgres-upgrade-hold` is excluded from the source comparison, so an archive
 created before that marker can match; an archive containing the marker is
 rejected. These comparisons can be expensive and do not stop writers.
+
+The lab marker, path and mode checks prevent common accidental path selection;
+they do not prove contents are synthetic, enforce mount isolation, stop
+non-cooperating writers, or defend against a malicious same-UID process.
+The hold can change and be restored between checks; the result is not bound to
+a later cutover and must not authorize one. Never copy customer data into this lab.
 
 The tests create synthetic nested archives, compare them, and extract the
 synthetic contents to a disposable directory. This is not a Supervisor
@@ -93,8 +103,10 @@ verify consistency, backup storage independence, permissions after Supervisor
 restore, or source stability after comparison. A restored PG16 cluster still
 requires a compatible PG16 image; the PG17 startup gate rejects it. The HTTP
 discovery function is exercised only with a local stub and has no CLI or
-startup integration. It is not evidence that the addon's current Supervisor
-role permits these calls. The predecessor's automatic startup diagnostic was
+startup integration. Unlike the CLI, that function can contact a caller-selected
+`supervisor` endpoint and download a backup; it is not an isolated HAOS test
+tool and must not be called against a customer Supervisor. It is not evidence
+that the addon's current Supervisor role permits these calls. The predecessor's automatic startup diagnostic was
 not adopted.
 
 ### Reproducible synthetic restore evidence

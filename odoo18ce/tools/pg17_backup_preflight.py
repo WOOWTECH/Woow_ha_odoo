@@ -22,6 +22,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import pg17_cutover_candidate as cutover
+import pg17_lab_quiesce as quiesce
+
 
 class Refused(Exception):
     pass
@@ -272,14 +275,39 @@ def preflight(api, token, data_dir, share_dir):
 
 
 def inspection_barrier(data):
-    hold = data / 'postgres-upgrade-hold'
-    if hold.is_symlink() or not hold.is_dir():
-        raise Refused('a real laboratory upgrade hold is required')
+    try:
+        identity = cutover.require_barrier(data)
+    except cutover.Refused as exc:
+        raise Refused(str(exc)) from None
     if any(os.path.lexists(data / name) for name in ('postgres-lab-writer-active',
            'postgres-init-in-progress', 'postgres-migration', 'postgres17-staging')):
         raise Refused('unresolved writer or migration state blocks backup inspection')
-    info = hold.lstat()
-    return info.st_dev, info.st_ino
+    return identity
+
+
+def lab_paths(data_arg, share_arg, archive_arg):
+    """Constrain CLI inputs to a private, explicitly initialized lab.
+
+    The marker and path checks do not establish data provenance or resist a
+    malicious same-UID process; callers must provide only synthetic contents.
+    """
+    data = Path(data_arg)
+    lab = data.parent
+    try:
+        if quiesce.validate_lab(lab) != data:
+            raise Refused('data must be the initialized laboratory data directory')
+        share = Path(share_arg)
+        if share != lab / 'share' / 'odoo_addons':
+            raise Refused('share must be the laboratory share/odoo_addons directory')
+        for part in (lab / 'share', share):
+            if part.is_symlink() or not part.is_dir() or part.resolve() != part:
+                raise Refused('laboratory share must be an unlinked directory')
+        archive = Path(archive_arg)
+        if archive.parent != lab or archive.name in ('', '.', '..'):
+            raise Refused('archive must be directly inside the laboratory')
+        return data, share, archive
+    except quiesce.Refused as exc:
+        raise Refused(str(exc)) from None
 
 
 def main():
@@ -294,18 +322,18 @@ def main():
     try:
         if not args.confirm_lab_writers_stopped:
             raise Refused('confirm all synthetic laboratory writers are stopped and isolated')
-        data = Path(args.data_dir)
+        data, share, archive_path = lab_paths(args.data_dir, args.share_dir, args.archive)
         data_fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(data_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             hold_id = inspection_barrier(data)
-            fd = os.open(args.archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            fd = os.open(archive_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, 'rb') as archive:
                 info = os.fstat(archive.fileno())
-                if not stat.S_ISREG(info.st_mode):
-                    raise Refused('backup archive must be a regular file')
-                result = verify_archive(archive, info.st_size, args.addon_slug, args.data_dir,
-                                        args.share_dir, args.backup_slug)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise Refused('backup archive must be a single-link regular file')
+                result = verify_archive(archive, info.st_size, args.addon_slug, data,
+                                        share, args.backup_slug)
                 after = os.fstat(archive.fileno())
                 if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
                         after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
