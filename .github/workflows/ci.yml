@@ -60,6 +60,7 @@ jobs:
             echo "${ADDON_DIR}/rootfs/usr/local/bin/odoo-rewrite-apply"
             echo "${ADDON_DIR}/rootfs/usr/local/bin/odoo-canonical-catchup"
             echo "${ADDON_DIR}/rootfs/usr/local/lib/supervisor-read.sh"
+            echo "${ADDON_DIR}/rootfs/usr/local/lib/postgres-layout.sh"
             echo "${ADDON_DIR}/tests/in_image/postgres_after_restore.sh"
             echo "docs/runbooks/slow-link-pull.sh"
           )

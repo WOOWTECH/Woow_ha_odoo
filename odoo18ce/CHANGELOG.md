@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.14 — 2026-12-03
+
+The PostgreSQL 17 transition is **incomplete and must not be released**.
+Fresh installations use PG17; existing PG16 data is blocked before any
+cluster modification. No automatic migration, cutover, rollback, or
+Supervisor backup validation is implemented. An independently verified
+backup and a validated migration and recovery workflow remain required.
+The PG17 server and client packages add a large image layer; the existing
+PG16 packages remain present for future migration work.
+
 ## 0.4.13 — 2026-11-18
 
 Only `00-postgres-init.sh` changes in the image: updating reuses the base,

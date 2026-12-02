@@ -1,13 +1,23 @@
 #!/usr/bin/with-contenv bashio
 # ==============================================================================
 # 00-postgres-init.sh
-# Initialize PostgreSQL 16 cluster, configure auth, sync password
+# Initialize PostgreSQL 17 cluster, configure auth, sync password
 # ==============================================================================
 set -e
 
 declare PG_DATA="/data/postgres"
-declare PG_BIN="/usr/lib/postgresql/16/bin"
+declare PG_BIN="/usr/lib/postgresql/17/bin"
 declare DB_PASSWORD
+
+# This must precede every write, including ownership repair and config changes.
+PG_LAYOUT=$(/usr/local/lib/postgres-layout.sh /data init)
+
+# Keep a durable marker throughout initialization, including configuration
+# and temporary role synchronization. PG_VERSION and pg_control can already
+# exist when initdb is interrupted; their presence alone is not completion.
+INIT_MARKER=/data/postgres-init-in-progress
+mkdir "${INIT_MARKER}"
+sync -f /data
 
 DB_PASSWORD=$(bashio::config 'db_password')
 
@@ -16,9 +26,9 @@ TZ=$(bashio::config 'TZ')
 TZ="${TZ:-Asia/Taipei}"
 
 # ---------- 1. initdb if cluster does not exist ----------
-if [ ! -f "${PG_DATA}/PG_VERSION" ]; then
+if [ "${PG_LAYOUT}" = "new" ]; then
     bashio::log.info "PostgreSQL cluster not found, initializing..."
-    mkdir -p "${PG_DATA}"
+    mkdir "${PG_DATA}"
     chown postgres:postgres "${PG_DATA}"
     chmod 0700 "${PG_DATA}"
 
@@ -115,5 +125,11 @@ s6-setuidgid postgres \
     "${PG_BIN}/pg_ctl" stop \
         -D "${PG_DATA}" \
         -m fast -w -t 30
+
+# Flush the cluster and config before allowing supervised services to start.
+# A crash at any earlier point leaves the marker and blocks the next start.
+sync -f "${PG_DATA}"
+rmdir "${INIT_MARKER}"
+sync -f /data
 
 bashio::log.info "PostgreSQL init complete"
