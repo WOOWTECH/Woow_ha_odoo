@@ -268,3 +268,83 @@ existing Odoo start time was unchanged. The synthetic archive and extractor
 are not Supervisor's native backup/restore, and this does not establish a
 separate backup fault domain, test real addons or customer data, or authorize
 an HA upgrade or production rollback.
+
+## Experimental startup orchestration
+
+`pg17_startup_harness.py` is a separate, opt-in test controller, **not wired
+into the addon**. A fresh private `/tmp` directory is created for every
+scenario, and no user-supplied data, cluster, backup, or state directory is
+accepted. The parent starts a new worker process for each startup. Each worker
+serializes on a local lock and commits an intent to SQLite before running one
+stage. Only a successfully returned stage is recorded as complete. Pending and
+failed stages refuse restart; complete is a no-op. A lost reply is deliberately
+not retried. SQLite and the lock cover cooperating local test processes only.
+
+The success scenario seeds a real PG16 and fixed synthetic database/filestore,
+uses the actual cold archive preflight and restore helpers, starts the restored
+PG16 and reads the row, rechecks the archive, runs the real logical migration
+helper against PG17, checks the row, and runs the cutover helper. It records
+the real cutover helper's exposure intent before deliberately starting PG17
+inside the test container, writes a PG17-only row, and checks that rollback is
+refused and PG16 still contains its original row. The addon gate is checked to
+remain blocked. It does not launch Odoo. The helper's required confirmation
+flags are supplied only for the generated fixture: they do not establish safety,
+a production backup, or a writer fence. The hold marker is a lab mechanism.
+The archive and restored cluster are on the same temporary filesystem.
+
+Additional fresh scenarios make the target dirty and verify actual conversion
+failure blocks a subsequent startup; kill the cutover helper after its first
+rename and verify the intermediate layout and blocked restart; kill a worker
+after successful cutover but
+before its acknowledgement, then verify the journal, gate and blocked restart;
+and kill a worker after exposure intent, then verify blocked restart and refused
+rollback. These tests do not reconcile a pending operation or resume it. A
+successful startup here means only this synthetic test reached its last stage.
+
+Build the same offline image as above, then on a **separate disposable host** run
+(with the same trusted binary image, tmpfs, isolation, resource and cleanup
+requirements as above):
+
+```sh
+podman run --rm --pull=never --init --network=none --read-only \
+  --user 65532:65532 --cap-drop=all --security-opt=no-new-privileges \
+  --memory=1536m --cpus=2 --pids-limit=128 \
+  --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777 \
+  --entrypoint timeout localhost/pg17-synthetic-e2e:local \
+  --signal=TERM --kill-after=10s 1200s \
+  python3 /opt/pg17-e2e/tests/pg17_startup_harness.py --synthetic-only \
+  --pg16-bin /opt/pg16/bin --pg17-bin /opt/pg17/bin
+```
+
+Add `--pg16-share` and `--pg17-share` if the image needs them. Only exit 0 and
+`PASS` indicate this synthetic run passed. Host-side state tests can be run
+without PostgreSQL using `python3 -m unittest discover -s odoo18ce/tests -p
+test_pg17_startup_harness.py -v`; they do not establish database behavior.
+
+**Verification status:** on 2026-12-03 this harness ran in a newly created
+no-network, read-only-root HAOS Docker container with no host mounts, a private
+1 GiB executable tmpfs, 1.5 GiB memory, one CPU and 160 PIDs. It used image
+`sha256:8cc89a1e86186c7175095b1002803fa1eba9c65e450833fa3330cd90c9456da4`,
+PG16.15 and staged PG17.12. It exited 0 after all five synthetic scenarios,
+including real PG backup/restore, migration, interrupted rename, lost cutover
+reply, exposure intent, target write and rollback refusal. The final output was
+`PASS: disposable startup orchestration, restart, dirty target and lost cutover reply`.
+The temporary container was independently confirmed absent; the existing Odoo
+remained running with its original `2026-11-24T09:06:05.471914003Z` start time.
+This harness does not start Odoo, use real Supervisor backup/restore, or prove
+independent backups or an actual all-writer fence.
+
+Before production, the remaining work includes an independently supervised,
+fenced single-writer authority with `max_in_flight=1`; quantitative per-service
+capacity and dependency checks; authenticated, durable Supervisor backup job
+submission and reconciliation after unknown outcomes; independent backup
+storage and isolated restore verification of actual data, shared paths, config,
+permissions, addons and schedules; a continuous all-writer/scheduler fence;
+real Odoo, filestore, extension and application validation; an approved
+restart/cutover/recovery protocol including the post-exposure case; verification
+of routes/MCP, permissions, sole active writer and scheduler and backup schedule;
+and installed-version, failure, crash and power-loss testing. Production
+source and backups must be retained and their occupancy reported separately;
+safeguards must not be reduced. This test deletes its own generated clusters
+and archives with each temporary directory. Do not enable production startup
+or interpret synthetic results as authorization for a real migration.
