@@ -112,6 +112,11 @@ class Experiment:
                          "SELECT id||':'||body FROM synthetic_record")
         if result != '1:startup-fixture':
             raise Blocked('synthetic database content mismatch')
+        extension = lab.sql(self.args.pg17_bin, server, user, 'odoo_synthetic',
+                            "SELECT extversion || ':' || similarity('woowtech', 'woowtech')::text "
+                            "FROM pg_extension WHERE extname = 'pg_trgm'")
+        if extension != '1.6:1':
+            raise Blocked('synthetic pg_trgm extension mismatch')
 
     def perform(self, stage):
         getattr(self, stage)()
@@ -125,7 +130,7 @@ class Experiment:
             lab.sql(self.args.pg17_bin, source, 'postgres', 'postgres', 'CREATE ROLE odoo_owner LOGIN')
             lab.sql(self.args.pg17_bin, source, 'postgres', 'postgres', 'CREATE DATABASE odoo_synthetic OWNER odoo_owner')
             lab.sql(self.args.pg17_bin, source, 'postgres', 'odoo_synthetic',
-                    "CREATE TABLE synthetic_record (id int PRIMARY KEY, body text); INSERT INTO synthetic_record VALUES (1, 'startup-fixture')")
+                    "CREATE EXTENSION pg_trgm; CREATE TABLE synthetic_record (id int PRIMARY KEY, body text); INSERT INTO synthetic_record VALUES (1, 'startup-fixture')")
             self.check_row(source, 'postgres')
         finally:
             source.stop()

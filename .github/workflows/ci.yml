@@ -156,8 +156,8 @@ jobs:
     # The guard probe below starts Odoo in the built image. A nightly that
     # makes `odoo shell` wait on something would otherwise hold this job for
     # GitHub's 360-minute default (issue #121). Each probe run is cut at
-    # 300 s; the rest is headroom for a build with a cold cache.
-    timeout-minutes: 30
+    # 300 s; allow additional time for the 0.4.2 upgrade and data hooks.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
 
@@ -488,6 +488,39 @@ jobs:
         with:
           component: odoo18ce
           image: woow-ha-odoo-amd64:ci
+
+      # The Store gate compares only the latest stable release. Users can
+      # still be on 0.4.2 (PG16), so exercise that actual release as well,
+      # with the same mock Supervisor, seed and verify hooks as the Store.
+      # This runs after handing over the candidate image to the Store gate.
+      - name: Check out Store upgrade test tooling
+        uses: actions/checkout@v7
+        with:
+          repository: WOOWTECH/Woow_HA_App_Store
+          ref: main
+          path: .ci-upgrade-tooling
+          sparse-checkout: .addon-sync
+          persist-credentials: false
+
+      - name: Upgrade from 0.4.2 (PostgreSQL 16)
+        run: |
+          set -euo pipefail
+          python3 -m pip install -r .ci-upgrade-tooling/.addon-sync/requirements.txt
+          # Release v0.4.2's immutable commit, not the candidate config.
+          curl -fsSL --retry 3 \
+            https://raw.githubusercontent.com/WOOWTECH/Woow_ha_odoo/c7443422486dc93b167c25c7ba7a8006a9d06f1c/odoo18ce/config.yaml \
+            -o "$RUNNER_TEMP/odoo-0.4.2.yaml"
+          python3 -c 'import sys, yaml; assert yaml.safe_load(open(sys.argv[1]))["version"] == "0.4.2"' \
+            "$RUNNER_TEMP/odoo-0.4.2.yaml"
+          test -x "${ADDON_DIR}/upgrade-check/seed"
+          test -x "${ADDON_DIR}/upgrade-check/verify"
+          old_image="${IMAGE_BASE}-amd64:0.4.2"
+          docker pull "${old_image}"
+          python3 .ci-upgrade-tooling/.addon-sync/upgrade_runtime.py \
+            --name odoo18ce-0.4.2 --addon-dir "${ADDON_DIR}" \
+            --old-image "${old_image}" --old-config "$RUNNER_TEMP/odoo-0.4.2.yaml" \
+            --new-image woow-ha-odoo-amd64:ci --new-config "${ADDON_DIR}/config.yaml" \
+            --report-dir "$RUNNER_TEMP/odoo-0.4.2-upgrade" --summary "$GITHUB_STEP_SUMMARY"
 
   build-aarch64:
     name: build (aarch64)

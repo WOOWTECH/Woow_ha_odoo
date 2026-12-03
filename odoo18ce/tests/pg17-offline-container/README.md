@@ -334,6 +334,16 @@ remained running with its original `2026-11-24T09:06:05.471914003Z` start time.
 This harness does not start Odoo, use real Supervisor backup/restore, or prove
 independent backups or an actual all-writer fence.
 
+On 2026-12-03 the test was repeated on the same HAOS host using a new,
+network-isolated disposable container, the same PG16 image and the previously
+checksummed PG17.12 tools. The synthetic database also contained `pg_trgm`
+1.6, matching an extension present in the installed service. The test checked
+the extension version and `similarity()` result on PG16, on the restored PG16,
+and on PG17 before and after the simulated switch. All five scenarios exited
+successfully. The test container was removed; no customer data was used.
+This validates the extension only in the synthetic fixture, not the installed
+databases, the real Odoo startup, or a production upgrade.
+
 Before production, the remaining work includes an independently supervised,
 fenced single-writer authority with `max_in_flight=1`; quantitative per-service
 capacity and dependency checks; authenticated, durable Supervisor backup job
