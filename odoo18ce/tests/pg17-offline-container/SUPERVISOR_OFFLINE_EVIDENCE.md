@@ -241,3 +241,37 @@ Supervisor on the destination, verify custom addons or prove separate sites,
 power, access controls, encryption or production backup readiness. The
 restored database and attachment are synthetic. Existing services and source
 backups were not modified by the test.
+
+### PG17 native Supervisor restore and direct SSH HAOS tests (2026-12-03)
+
+On the disposable no-external-network HAOS VM, the previously migrated
+synthetic PG17 addon `local_pg17_odoo_17lab92de` was stopped and backed up
+with its share folder by Supervisor 2026.11.0. Backup `d0b20ece`, job
+`e8f6b8cd21bd43e0bd02d56d667ee089`, and their returned child jobs completed
+without errors. Its 12,134,400-byte archive had SHA-256
+`ae426726ce57b452f8844dd39306e5ac3e67dfeafefc973e8df9faa0b526809f`.
+After a synthetic post-backup marker was added, a partial addon-only restore
+`bf3e34c811ce42a99d468b22eb9d45a8` completed without errors and removed the
+marker. The disconnected test VM temporarily ignored `internet_host` and
+`internet_system` and then reset job conditions to `[]`. Supervisor also
+restored its own configuration. The restored cluster was root-owned; the
+test-only PG17 overlay repaired ownership automatically. Supervisor then
+started the addon healthy on PG17.12, and Odoo ORM verified the synthetic
+partner, prior comment and attachment. The addon was stopped and the archive
+hash was unchanged. This is an actual native PG17 addon restore using synthetic
+data, not an automatic PG16-to-PG17 upgrade; share was backed up but not
+restored in this test. The archive is not an independently stored backup.
+
+Separately, using SSH to the user-designated HAOS, the PG16→17 offline harness
+ran in a fresh no-network, read-only-root container with no host mounts,
+1.5 GiB memory, one CPU and a private 1 GiB tmpfs. The local Odoo image ID was
+`sha256:8cc89a1e86186c7175095b1002803fa1eba9c65e450833fa3330cd90c9456da4`;
+PG17 tools archive SHA-256 was
+`f9465a92f28d44f9c08f00c0e10c61f615d8f91bbecc3a2e3aeab94ec7dad2ff`.
+The command exited 0 with `PASS: helper failure + dirty target; migration data;
+interrupted cutover; PG17 write blocks rollback`. The test used synthetic
+data, not Supervisor, Odoo or customer files. The container was independently
+confirmed removed, and the existing Odoo remained running with its original
+`2026-11-24T09:06:05.471914003Z` start time. Automatic upgrade, continuous
+fencing, independently recoverable production backup and the actual 0.4.13
+upgrade gate still require implementation and validation.
