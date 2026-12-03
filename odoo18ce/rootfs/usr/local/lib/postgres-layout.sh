@@ -30,12 +30,16 @@ if [ ! -f "$cluster/PG_VERSION" ] || [ -L "$cluster/PG_VERSION" ]; then
 fi
 version=$(cat "$cluster/PG_VERSION") || fail 'cannot read PG_VERSION'
 case "$version" in
-    17) ;;
-    16) fail 'PostgreSQL 16 data requires an independently backed up and validated migration; automatic migration is not yet available' ;;
+    17|16) ;;
     *) fail "unsupported PostgreSQL data version: $version" ;;
 esac
 if [ ! -f "$cluster/global/pg_control" ] || [ -L "$cluster/global/pg_control" ]; then fail 'missing pg_control'; fi
 for path in "$cluster/global" "$cluster/base" "$cluster/pg_wal"; do
     if [ ! -d "$path" ] || [ -L "$path" ]; then fail "incomplete or unsupported cluster layout: $path"; fi
 done
+if [ "$version" = 16 ]; then
+    [ "$mode" = init ] || fail 'PostgreSQL 16 data must complete migration before services start'
+    printf 'pg16\n'
+    exit 0
+fi
 printf 'existing\n'

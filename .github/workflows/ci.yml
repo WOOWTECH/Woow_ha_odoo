@@ -467,6 +467,24 @@ jobs:
             exit 1
           fi
 
+      - name: In-image contract (cold PG16 copy migration)
+        run: |
+          set -euo pipefail
+          fixture_dir="$(mktemp -d "$RUNNER_TEMP/pg16-copy.XXXXXX")"
+          chmod 0755 "$fixture_dir"
+          fixture_name="pg16-copy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # The runner owns this new fixture directory. Retain it until the
+          # ephemeral runner is destroyed so a failed attempt stays inspectable.
+          trap 'docker rm -f "$fixture_name" >/dev/null 2>&1 || true' EXIT
+          timeout -k 30 900 docker run --rm --name "$fixture_name" \
+            --network none --read-only --memory 1536m --cpus 2 --pids-limit 160 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777 \
+            --mount "type=bind,source=$fixture_dir,target=/work" \
+            --mount "type=bind,source=$PWD/${ADDON_DIR}/tests/in_image/pg16_upgrade_startup.py,target=/fixture.py,readonly" \
+            --mount "type=bind,source=$PWD/${ADDON_DIR}/tools/pg17_data_fingerprint.py,target=/fingerprint.py,readonly" \
+            --entrypoint python3 woow-ha-odoo-amd64:ci \
+            /fixture.py /usr/local/lib/postgres-migrate.py /fingerprint.py
+
       # The SBOM of this image is what the Upgrade comparison scans as the
       # new version (pipeline #89, category 4): pinned Syft from the Store,
       # uploaded as artifact

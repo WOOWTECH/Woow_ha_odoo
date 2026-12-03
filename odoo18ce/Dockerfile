@@ -210,6 +210,7 @@ RUN chmod a+rx /etc/cont-init.d/*.sh \
     && chmod a+r /usr/local/lib/self_check.py \
     && chmod a+r /usr/local/lib/supervisor-read.sh \
     && chmod a+rx /usr/local/lib/postgres-layout.sh \
+    && chmod a+r /usr/local/lib/postgres-migrate.py \
     && chmod a+rx /usr/local/bin/odoo-rewrite-scan \
     && chmod a+rx /usr/local/bin/odoo-rewrite-apply \
     && chmod a+rx /usr/local/bin/odoo-jsonrpc-filter \

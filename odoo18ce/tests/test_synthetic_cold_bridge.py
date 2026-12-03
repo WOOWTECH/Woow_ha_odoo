@@ -14,6 +14,9 @@ def lab(tmp_path):
     cluster = data / 'postgres'
     for name in ('global', 'base', 'pg_wal', 'pg_tblspc'):
         (cluster / name).mkdir(parents=True, mode=0o700)
+        # Shared build roots can have setgid, which mkdir inherits even with
+        # mode=0700. Match actual initdb's private directory permissions.
+        (cluster / name).chmod(0o700)
     cluster.chmod(0o700)
     (cluster / 'PG_VERSION').write_text('16\n')
     (cluster / 'global/pg_control').write_bytes(b'synthetic control')

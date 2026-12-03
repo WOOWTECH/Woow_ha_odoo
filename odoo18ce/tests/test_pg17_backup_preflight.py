@@ -335,7 +335,7 @@ def test_synthetic_archive_matches_then_restores_into_fresh_directory(source, tm
     assert content(backup.snapshot(source[1], 'odoo_addons')) == content(backup.snapshot(restored / 'share/odoo_addons', 'odoo_addons'))
     gate = ROOT / 'rootfs/usr/local/lib/postgres-layout.sh'
     result = subprocess.run(['bash', str(gate), str(restored / 'data'), 'run'], capture_output=True, text=True)
-    assert result.returncode != 0 and 'PostgreSQL 16 data' in result.stderr
+    assert result.returncode != 0 and 'incomplete or unsupported cluster layout' in result.stderr
 
 
 @pytest.fixture

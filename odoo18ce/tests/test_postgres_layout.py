@@ -43,13 +43,52 @@ def test_pg17_restored_cluster_can_start_without_modification(tmp_path):
     assert snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize('version', ['16', '15', '18', '17.0', '', 'unexpected'])
+@pytest.mark.parametrize('version', ['15', '18', '17.0', '', 'unexpected'])
 def test_old_and_unknown_versions_preserved(tmp_path, version):
     cluster(tmp_path, version)
     before = snapshot(tmp_path)
     assert run(tmp_path).returncode != 0
     assert run(tmp_path, 'run').returncode != 0
     assert snapshot(tmp_path) == before
+
+
+def test_pg16_is_dispatched_only_to_init_migration_without_mutation(tmp_path):
+    cluster(tmp_path, '16')
+    before = snapshot(tmp_path)
+    assert run(tmp_path).stdout == 'pg16\n'
+    assert run(tmp_path, 'run').returncode != 0
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize('migration_exit', [0, 73])
+def test_pg16_init_never_continues_until_migration_produces_pg17(tmp_path, migration_exit):
+    data = tmp_path / 'data'
+    data.mkdir()
+    cluster(data, '16')
+    before = snapshot(data)
+    called = tmp_path / 'migration-called'
+    side_effect = tmp_path / 'normal-init-called'
+    fakebin = tmp_path / 'bin'
+    fakebin.mkdir()
+    python = fakebin / 'python3'
+    python.write_text('#!/bin/bash\n'
+                      f'printf "%s\\n" "$@" > "{called}"\n'
+                      f'exit {migration_exit}\n')
+    python.chmod(0o755)
+    envfile = tmp_path / 'bash_env'
+    envfile.write_text(f'bashio::config() {{ touch "{side_effect}"; }}\n')
+    source = (ROOT / 'rootfs/etc/cont-init.d/00-postgres-init.sh').read_text()
+    source = source.replace('/data', str(data))
+    source = source.replace('/usr/local/lib/postgres-layout.sh', str(GATE))
+    script = tmp_path / 'init'
+    script.write_text(source)
+    env = {**os.environ, 'BASH_ENV':str(envfile),
+           'PATH':str(fakebin)+os.pathsep+os.environ['PATH']}
+    result = subprocess.run(['bash',str(script)],env=env,capture_output=True,text=True)
+    assert result.returncode == (migration_exit or 1)
+    assert called.read_text().splitlines() == ['/usr/local/lib/postgres-migrate.py', '--data-root', str(data)]
+    assert not side_effect.exists()
+    assert snapshot(data) == before
 
 
 @pytest.mark.parametrize('missing', ['PG_VERSION', 'global/pg_control', 'base', 'pg_wal'])
@@ -133,6 +172,8 @@ def test_external_wal_or_linked_pg_version_is_rejected(tmp_path):
 ])
 @pytest.mark.parametrize('interruption', ['partial-init', 'pg16', 'staging', 'journal', 'init-marker', 'hold', 'writer-marker'])
 def test_interrupted_init_blocks_actual_start_scripts_before_side_effects(tmp_path, service, interruption):
+    if service == 'etc/cont-init.d/00-postgres-init.sh' and interruption == 'pg16':
+        pytest.skip('PG16 init dispatch is exercised separately; all run stages still refuse it')
     data = tmp_path / 'data'
     data.mkdir()
     if interruption == 'partial-init':
@@ -157,8 +198,8 @@ def test_interrupted_init_blocks_actual_start_scripts_before_side_effects(tmp_pa
     envfile.write_text(f'bashio::config() {{ echo config >> "{marker}"; }}\n'
                        f'bashio::log.info() {{ echo log >> "{marker}"; }}\n')
     source = (ROOT / 'rootfs' / service).read_text()
-    source = source.replace('/usr/local/lib/postgres-layout.sh', str(GATE))
     source = source.replace('/data', str(data))
+    source = source.replace('/usr/local/lib/postgres-layout.sh', str(GATE))
     script = tmp_path / 'script'
     script.write_text(source)
     env = {**os.environ, 'BASH_ENV': str(envfile), 'PATH': str(fakebin) + os.pathsep + os.environ['PATH']}
@@ -194,9 +235,9 @@ def test_failed_initdb_leaves_directory_that_blocks_restart_and_services(tmp_pat
     envfile.write_text('bashio::config() { echo synthetic; }\nbashio::log.info() { :; }\n')
     env = {**os.environ, 'BASH_ENV': str(envfile), 'PATH': str(fakebin) + os.pathsep + os.environ['PATH']}
     source = (ROOT / 'rootfs/etc/cont-init.d/00-postgres-init.sh').read_text()
+    source = source.replace('/data', str(data))
     source = source.replace('/usr/local/lib/postgres-layout.sh', str(GATE))
     source = source.replace('/usr/lib/postgresql/17/bin', str(pg_bin))
-    source = source.replace('/data', str(data))
     script = tmp_path / 'init'
     script.write_text(source)
     first = subprocess.run(['bash', str(script)], env=env, text=True, capture_output=True)

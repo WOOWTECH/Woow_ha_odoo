@@ -12,6 +12,17 @@ declare DB_PASSWORD
 # This must precede every write, including ownership repair and config changes.
 PG_LAYOUT=$(/usr/local/lib/postgres-layout.sh /data init)
 
+# Only the init stage may migrate a clean, stopped PG16 cluster. The helper
+# upgrades a separate working copy, preserves the original and keeps a durable
+# hold on every interrupted attempt. Odoo and supervised PostgreSQL have not
+# started yet. The operator must retain an independently verified backup before
+# updating a real installation; the local preserved copy is not that backup.
+if [ "${PG_LAYOUT}" = "pg16" ]; then
+    python3 /usr/local/lib/postgres-migrate.py --data-root /data
+    PG_LAYOUT=$(/usr/local/lib/postgres-layout.sh /data init)
+    [ "${PG_LAYOUT}" = "existing" ] || exit 1
+fi
+
 # Keep a durable marker throughout initialization, including configuration
 # and temporary role synchronization. PG_VERSION and pg_control can already
 # exist when initdb is interrupted; their presence alone is not completion.
