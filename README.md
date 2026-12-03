@@ -3,16 +3,20 @@
 [![Add repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FWOOWTECH%2FWoow_ha_odoo)
 
 Home Assistant add-on repository for [Odoo 18](https://www.odoo.com) Community
-Edition — a single-container SME deployment with PostgreSQL 16 bundled inside.
+Edition — a single-container SME deployment with PostgreSQL 17 and PG16 upgrade tools.
 
 Odoo 18 Community Edition 的 Home Assistant add-on 倉庫,
-單一容器 SME 部署,PostgreSQL 16 已內建。
+單一容器 SME 部署，內建 PostgreSQL 17 與 PG16 升級工具。
+
+The 0.4.14 candidate is still undergoing upgrade and recovery acceptance.
+Read the [migration requirements](odoo18ce/POSTGRES_MIGRATION.md) before updating
+an existing installation; a verified independent backup is required.
 
 ## Add-ons in this repository | 本倉庫的 add-on
 
 | Add-on | Description |
 |---|---|
-| [Woow Odoo 18](odoo18ce/) | Odoo 18 Community Edition + PostgreSQL 16 all-in-one (amd64/aarch64) |
+| [Woow Odoo 18](odoo18ce/) | Odoo 18 Community Edition + PostgreSQL 17 all-in-one (amd64/aarch64) |
 
 ## Installation | 安裝
 

@@ -81,9 +81,14 @@ captured command output a 16 MiB limit. Utility shutdown uses bounded 30-second
 pg_ctl waits and a 40-second runner limit per cleanup command. Each inventory
 allows at most two million entries. These bounds do not make uninterruptible
 kernel I/O interruptible; a host power loss or SIGKILL requires operator recovery.
-Both child streams are drained into private bounded logs, but metadata capture
-uses stdout only. In particular, libpq's stderr warning that `/dev/null` is not
-a plain password file cannot corrupt the JSON returned by the catalog query.
+Ordinary commands drain both child streams into private bounded logs and refuse
+to start if a log cannot be created. Emergency cleanup creates no logs and does
+no log writes or flushes, so full disk space or exhausted inodes cannot prevent
+the runner from invoking identity checks and shutdown. It still drains both
+streams, enforces output/time limits and captures only stdout for identity
+checks. PostgreSQL itself may need to flush data during shutdown. Metadata
+capture always uses stdout only, so libpq's stderr warning that `/dev/null` is
+not a plain password file cannot corrupt the catalog JSON.
 
 ## Transaction and exact filesystem effects
 
@@ -185,7 +190,8 @@ Conversion and before/after fingerprints completed in 18.6 seconds; the reports
 matched with no differences. The original cluster retained its root ownership
 and content hash after PG17 started:
 `9733acf8cdceebaf5ec3bd48babf48233a29793d6cf6c9c4dbcc9e921e938051`.
-The tested helper has SHA256
+The helper baseline tested in that run, before the later emergency-cleanup
+logging fix, has SHA256
 `2434e2a631f4fa821e1a46ca65d12cd5a944c1ae65f1088075eafb07da1eec81`.
 This small-fixture duration is not an estimate for the six real databases.
 
@@ -200,6 +206,17 @@ CI runs the fixture with the built candidate and fingerprint tool, then the
 existing full 0.4.2-to-candidate Odoo upgrade test with its seeded record,
 filestore attachment and module validation. Adding that job does not establish
 a passing CI run; its actual results must be checked before release.
+
+The initial integrated commit `c00a00b` passed
+[CI run 47029888682](https://github.com/WOOWTECH/Woow_ha_odoo/actions/runs/47029888682).
+Its amd64 job completed the cold-copy fixture, native-restore ownership startup
+check, and actual 0.4.2-to-0.4.14 image upgrade. Odoo login, the seeded partner,
+filestore attachment, a committed write/read and all twelve seeded modules
+passed verification. This run used a mock Supervisor and synthetic Odoo data;
+it did not upgrade the actual HAOS addon. The Store comparison skipped the
+version transition because that run's original PR base already had 0.4.14.
+The PR now targets main, so subsequent commits must also pass the full release
+comparison and aarch64 build. Later cleanup changes require their own CI result.
 
 PostgreSQL's command contract is documented at
 <https://www.postgresql.org/docs/17/pgupgrade.html>.

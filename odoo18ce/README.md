@@ -3,10 +3,12 @@
 Odoo 18 Community Edition + PostgreSQL 17, bundled as a single Home Assistant add-on
 for SME deployment.
 
-**Unreleased draft:** Existing PostgreSQL 16 data and backups cannot yet be
-upgraded by this image. Startup deliberately stops without changing the
-cluster. Do not deploy this draft to an existing installation; the migration,
-recovery and Supervisor restore acceptance work remains open.
+**Release candidate:** Cleanly stopped PostgreSQL 16 data now has a guarded
+startup conversion using a separate working copy. The original cluster is
+retained, and interrupted attempts require operator recovery. Before updating,
+verify an independent backup and a restore rehearsal; this candidate still
+requires complete image and actual-service acceptance. See
+[PostgreSQL migration requirements](POSTGRES_MIGRATION.md).
 
 ## Features
 

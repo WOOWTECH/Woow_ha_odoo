@@ -4,6 +4,7 @@ These tests create kilobyte-sized files, not PostgreSQL clusters. FakeRunner
 replaces only PostgreSQL commands; copy, validation, journal and renames are real.
 """
 
+import errno
 import importlib.util
 import json
 import os
@@ -335,7 +336,8 @@ def test_cli_errors_are_sanitized(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize('stream', [1, 2])
-def test_runner_bounds_output_and_stops_child(tmp_path, monkeypatch, stream):
+@pytest.mark.parametrize('cleanup', [False, True])
+def test_runner_bounds_output_and_stops_child(tmp_path, monkeypatch, stream, cleanup):
     real_popen = subprocess.Popen
     children = []
     def launch(*args, **kwargs):
@@ -353,9 +355,11 @@ def test_runner_bounds_output_and_stops_child(tmp_path, monkeypatch, stream):
     runner = m.Runner(os.getuid(), os.getgid(), tmp_path, tmp_path, lambda: None, 2)
     with pytest.raises(m.MigrationError, match='output limit'):
         runner.run(['/usr/bin/python3', '-c', f'import os; os.write({stream},b"x"*10000)'],
-                   capture=True)
+                   capture=True, cleanup=cleanup)
     assert children and all(child.poll() is not None for child in children)
     assert all(p.stat().st_mode & 0o077 == 0 for p in tmp_path.iterdir())
+    if cleanup:
+        assert not list(tmp_path.iterdir())
 
 
 def unprivileged_runner(tmp_path, monkeypatch, timeout=2):
@@ -388,6 +392,50 @@ def test_timeout_signals_as_child_uid_and_reaps_process(tmp_path, monkeypatch):
         runner.run([sys.executable, '-c', 'import time; time.sleep(30)'])
     assert len(calls) == 3  # command, same-UID TERM, same-UID KILL
     assert 'os.killpg' in calls[1][2] and 'os.killpg' in calls[2][2]
+
+
+def test_log_enospc_blocks_normal_commands_but_allows_identity_and_stop(tmp_path, monkeypatch):
+    # Real subprocesses exercise Runner and /proc identity. Python stands in
+    # for the postmaster and stop utility; this is not a PostgreSQL runtime test.
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)',
+                              '-D', str(tmp_path)])
+    try:
+        runner, calls = unprivileged_runner(tmp_path, monkeypatch)
+        real_open = os.open
+        log_attempts = []
+        def full_disk(path, flags, *args, **kwargs):
+            if flags & os.O_CREAT:
+                log_attempts.append(Path(path))
+                raise OSError(errno.ENOSPC, 'injected full log filesystem')
+            return real_open(path, flags, *args, **kwargs)
+        def no_fsync(fd):
+            pytest.fail('cleanup must not flush a log')
+        monkeypatch.setattr(m.os, 'open', full_disk)
+        monkeypatch.setattr(m.os, 'fsync', no_fsync)
+        command = [sys.executable, '-c', m.POSTMASTER_IDENTITY, str(child.pid),
+                   str(tmp_path), sys.executable]
+        with pytest.raises(OSError) as error:
+            runner.run(command, capture=True)
+        assert error.value.errno == errno.ENOSPC and calls == []
+        assert len(log_attempts) == 1
+
+        assert runner.run(command, capture=True, cleanup=True) == 'matched\n'
+        wrong_directory = command.copy()
+        wrong_directory[-2] = str(tmp_path / 'different-cluster')
+        with pytest.raises(m.MigrationError, match='command failed'):
+            runner.run(wrong_directory, capture=True, cleanup=True)
+        assert child.poll() is None
+        stop = [sys.executable, '-c',
+                'import os,signal,sys; os.write(2,b"stop diagnostic\\n"); '
+                'os.kill(int(sys.argv[1]),signal.SIGTERM); print("stopped")', str(child.pid)]
+        assert runner.run(stop, capture=True, cleanup=True) == 'stopped\n'
+        assert child.wait(timeout=5) != 0
+        assert len(calls) == 3 and len(log_attempts) == 1
+        assert not list(tmp_path.iterdir())
+    finally:
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=5)
 
 
 def test_cleanup_refuses_an_unrelated_postmaster(setup):

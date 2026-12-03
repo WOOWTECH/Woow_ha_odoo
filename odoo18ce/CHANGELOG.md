@@ -2,13 +2,31 @@
 
 ## 0.4.14 — 2026-12-03
 
-The PostgreSQL 17 transition is **incomplete and must not be released**.
-Fresh installations use PG17; existing PG16 data is blocked before any
-cluster modification. No automatic migration, cutover, rollback, or
-Supervisor backup validation is implemented. An independently verified
-backup and a validated migration and recovery workflow remain required.
-The PG17 server and client packages add a large image layer; the existing
-PG16 packages remain present for future migration work.
+Release candidate: complete image upgrade and real-backup recovery acceptance
+must pass before release.
+
+- Fresh installations use PostgreSQL 17.12. Cleanly stopped PG16 data now enters
+  a conversion during init: a private working copy is checked and upgraded with
+  `pg_upgrade --copy`, then activated after validation. The original PG16 data
+  and migration evidence are retained. Odoo starts only after PG17 is ready.
+- Interrupted conversion keeps a durable hold and refuses automatic retries.
+  An independent, restore-tested backup is required before updating. This is
+  not automatic rollback: once PG17 accepts writes, reverting to PG16 loses
+  those later writes unless they are separately recovered.
+- Conversion requires additional free space of at least four times the PG16
+  cluster's apparent size plus 5 GiB. Retained recovery directories continue
+  using space after conversion; they are not deleted automatically.
+- A read-only comparison tool checks database identities, rows, sequences,
+  Odoo table inheritance, functions/triggers and referenced attachment files.
+  Existing missing files or metadata remain visible in the comparison.
+- CI exercises the cold-copy conversion, including root-owned restored data,
+  and the full 0.4.2-to-candidate Odoo upgrade with record/attachment checks.
+  The isolated PG16.15-to-PG17.12 fixture has passed; the actual woowtechshow
+  service has not yet been upgraded.
+
+The PG17 server and client packages add an image layer; PG16 packages remain
+available for the conversion. See `POSTGRES_MIGRATION.md` for the exact contract
+and recovery limits.
 
 ## 0.4.13 — 2026-11-18
 

@@ -6,6 +6,7 @@ never starts, repairs ownership on, or writes into the original PG16 cluster.
 """
 
 import argparse
+from contextlib import nullcontext
 import ctypes
 import hashlib
 import json
@@ -238,9 +239,14 @@ class Runner:
         limit = 40 if cleanup else self.timeout
         deadline = time.monotonic() + limit
         output = bytearray()
-        path = self.logs / f'command-{self.sequence:03d}.log'
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as log:
+        # Shutdown must remain possible when the evidence filesystem is full.
+        # Ordinary commands still require a private log before starting a child.
+        log_context = nullcontext(None)
+        if not cleanup:
+            path = self.logs / f'command-{self.sequence:03d}.log'
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            log_context = os.fdopen(fd, 'wb')
+        with log_context as log:
             child = subprocess.Popen(
                 [str(arg) for arg in argv], cwd=self.cwd, env=postgres_env(self.cwd),
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -262,7 +268,8 @@ class Runner:
                                 continue
                             size += len(chunk)
                             require(size <= MAX_OUTPUT, 'PostgreSQL command output limit reached')
-                            log.write(chunk)
+                            if log is not None:
+                                log.write(chunk)
                             if capture and key.data == 'stdout':
                                 output.extend(chunk)
                     child.wait(timeout=max(0.01, deadline - time.monotonic()))
@@ -278,8 +285,9 @@ class Runner:
                     child.wait(timeout=5)
                 child.stdout.close()
                 child.stderr.close()
-                log.flush()
-                os.fsync(log.fileno())
+                if log is not None:
+                    log.flush()
+                    os.fsync(log.fileno())
         return output.decode('utf-8', errors='strict') if capture else ''
 
 
