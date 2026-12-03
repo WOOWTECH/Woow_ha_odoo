@@ -182,7 +182,8 @@ RUN apt-get update \
         -o "/tmp/postgresql-17-pgvector_0.8.7-1.pgdg12+2_${pgvector_arch}.deb" \
     && sed 's@  @  /tmp/@' /usr/share/woow/pgvector-packages.sha256 \
         | sha256sum --check --ignore-missing \
-    && apt-get install -y --no-install-recommends ./postgresql-17-pgvector_0.8.7-1.pgdg12+2_*.deb \
+    && apt-get install -y --no-install-recommends \
+        "/tmp/postgresql-17-pgvector_0.8.7-1.pgdg12+2_${pgvector_arch}.deb" \
     && localedef --inputfile=en_US --charmap=UTF-8 en_US.UTF-8 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/postgresql-17-pgvector_*.deb
