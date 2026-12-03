@@ -23,7 +23,23 @@ passed through an in-memory pipe and not recorded in the state or this file.
 The adapter checks that an addon is stopped at specific times; it does not
 prevent another controller, scheduler or external writer restarting it. A
 recorded job is not proof of a consistent or independently restorable backup.
-This specific backup has not been restored. Lost replies, actual startup
-orchestration, automatic cutover, full migration recovery, custom addons,
-permissions, and production storage still need real integration and tests.
-Do not use this experimental adapter against a customer installation.
+The same synthetic backup was then tested with a native Supervisor partial
+restore selecting the addon only, without restoring `share`. A marker created
+in its data after the backup was removed by the restore. Restore job
+`759d92330fff4225a0e3c5dd0b0abe69` and its returned children completed at
+100% with no errors; Supervisor also restored its own configuration. The
+archive SHA-256 was
+`8f20bd9dccac9b01e0fe880049963ce637d8cd6eeafbd574dd85f385c8739f41`
+before and after restore. This disconnected VM temporarily ignored the
+`internet_host` and `internet_system` job conditions for restore, then reset
+them to `[]`. Supervisor restored the synthetic PG16 files owned by root,
+so the old 0.4.2 addon could not independently repair them. The operator
+manually restored the synthetic cluster's postgres ownership; Odoo became
+healthy and its ORM read the original partner and raw attachment. The test
+addon was then stopped. The adapter's own durable evidence deliberately remains
+`restore_verified: false`: this separate manual result is not fed back into it.
+
+Lost replies, actual startup orchestration, automatic cutover, full migration
+recovery, custom addons, permissions, and production storage still need real
+integration and tests. Do not use this experimental adapter against a customer
+installation.
