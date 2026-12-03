@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add PGDG's pgvector 0.8.7 package for PostgreSQL 17, pinned by package
+  version and per-architecture SHA-256, and generate the `en_US.utf8` locale.
+  This supplies runtime prerequisites for compatible logical restores; it
+  does not install an extension in existing databases or change their locale.
+- CI checks vector storage, HNSW/IVFFlat indexes and a clean PG17 restart,
+  and upgrades the existing 0.4.14/PG17 release to the candidate with Odoo
+  record/attachment checks. The existing PG16 conversion checks remain.
+- The small additions layer (c) and following layers must be downloaded
+  again. The stable packages and pinned Odoo package layers remain reusable.
+
 ## 0.4.14 — 2026-12-03
 
 Release candidate: complete image upgrade and real-backup recovery acceptance
