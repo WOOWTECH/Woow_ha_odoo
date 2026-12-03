@@ -20,6 +20,15 @@ stopped and no job conditions were ignored. A repeated submission using the
 same durable state was refused with exit status 1. The Supervisor token was
 passed through an in-memory pipe and not recorded in the state or this file.
 
+A second, fresh adapter state was used to exercise stopping a running addon.
+The operator started the same synthetic Odoo and independently observed
+`state: started`. The adapter then sent the stop request and returned
+`state: stopped` with exit 0. Supervisor independently reported stopped,
+the addon container was absent, and PG16 `pg_controldata` reported
+`shut down`. The durable stop-intent and stop-confirmed files remained in
+the external state directory. This test establishes a clean stop at that
+moment; it does not prevent subsequent restarts or external writers.
+
 The adapter checks that an addon is stopped at specific times; it does not
 prevent another controller, scheduler or external writer restarting it. A
 recorded job is not proof of a consistent or independently restorable backup.
