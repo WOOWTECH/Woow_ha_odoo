@@ -467,6 +467,19 @@ jobs:
             exit 1
           fi
 
+      - name: In-image contract (PG17 vector and source locale)
+        run: |
+          set -euo pipefail
+          fixture_name="pgvector-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$fixture_name" >/dev/null 2>&1 || true' EXIT
+          timeout -k 30 300 docker run --rm --name "$fixture_name" \
+            --network none --read-only --user postgres \
+            --memory 512m --memory-swap 512m --cpus 1 --pids-limit 64 \
+            --cap-drop ALL --security-opt no-new-privileges --no-healthcheck \
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
+            --mount "type=bind,source=$PWD/${ADDON_DIR}/tests/in_image/pgvector_runtime.py,target=/fixture.py,readonly" \
+            --entrypoint python3 woow-ha-odoo-amd64:ci -B /fixture.py
+
       - name: In-image contract (cold PG16 copy migration)
         run: |
           set -euo pipefail
@@ -539,6 +552,24 @@ jobs:
             --old-image "${old_image}" --old-config "$RUNNER_TEMP/odoo-0.4.2.yaml" \
             --new-image woow-ha-odoo-amd64:ci --new-config "${ADDON_DIR}/config.yaml" \
             --report-dir "$RUNNER_TEMP/odoo-0.4.2-upgrade" --summary "$GITHUB_STEP_SUMMARY"
+
+      # No version bump is needed for a candidate PR, so the Store's release
+      # comparison may skip. Explicitly test the currently released PG17 image.
+      - name: Upgrade from 0.4.14 (PostgreSQL 17)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 \
+            https://raw.githubusercontent.com/WOOWTECH/Woow_ha_odoo/9aa160ccb78e4fdebbcbff1860a12ebeec7377c3/odoo18ce/config.yaml \
+            -o "$RUNNER_TEMP/odoo-0.4.14.yaml"
+          python3 -c 'import sys, yaml; assert yaml.safe_load(open(sys.argv[1]))["version"] == "0.4.14"' \
+            "$RUNNER_TEMP/odoo-0.4.14.yaml"
+          old_image="${IMAGE_BASE}-amd64:0.4.14"
+          docker pull "${old_image}"
+          python3 .ci-upgrade-tooling/.addon-sync/upgrade_runtime.py \
+            --name odoo18ce-0.4.14 --addon-dir "${ADDON_DIR}" \
+            --old-image "${old_image}" --old-config "$RUNNER_TEMP/odoo-0.4.14.yaml" \
+            --new-image woow-ha-odoo-amd64:ci --new-config "${ADDON_DIR}/config.yaml" \
+            --report-dir "$RUNNER_TEMP/odoo-0.4.14-upgrade" --summary "$GITHUB_STEP_SUMMARY"
 
   build-aarch64:
     name: build (aarch64)
