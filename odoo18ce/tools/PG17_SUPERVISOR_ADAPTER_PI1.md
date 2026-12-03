@@ -28,6 +28,10 @@ the addon container was absent, and PG16 `pg_controldata` reported
 `shut down`. The durable stop-intent and stop-confirmed files remained in
 the external state directory. This test establishes a clean stop at that
 moment; it does not prevent subsequent restarts or external writers.
+The operator then restarted that same test addon before backup submission.
+The adapter refused submission with `addon is not confirmed stopped`, exited
+1, and did not create a backup-intent file. The test addon was stopped again.
+This verifies a point-in-time restart check, not a continuous fence.
 
 The adapter checks that an addon is stopped at specific times; it does not
 prevent another controller, scheduler or external writer restarting it. A
