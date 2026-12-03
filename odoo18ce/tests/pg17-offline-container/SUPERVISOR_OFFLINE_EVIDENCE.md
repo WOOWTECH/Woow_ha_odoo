@@ -208,3 +208,36 @@ same Odoo ORM test re-read the written comment and attachment successfully.
 The addon was stopped again. This tests the draft initialization script against
 a simulated ownership change; it is not a native Supervisor PG17 restore nor
 an end-to-end automatic PG16 upgrade or a test of the full release image.
+
+### Cross-node synthetic restore with Odoo ORM (2026-12-03)
+
+The synthetic Supervisor backup `pg17-odoo-cold-7f2a.tar` was copied from the
+isolated HAOS VM on `ubuntuserver-z0v3w` to a local-path PVC on the distinct
+node `ubuntuserver-31zix`. The source and the complete 14,233,600-byte copy
+both had SHA-256
+`97f6e66a1c405c0ed91da7e7e30bc4f00ff527e35e173222a9036b5702dc3a46`.
+Two initial transfers were truncated and failed verification; their partial
+files remain separate from `pg17-odoo-cold-7f2a-verified.tar` and must never
+be used as backups.
+
+On `ubuntuserver-31zix`, pod `pg17-remote-orm-d4f6` used image
+`ghcr.io/woowtech/woow-ha-odoo-amd64@sha256:e5e532d47960965213934b44eeb23aba46aeb7d6d1ce9578334ddd99fba9ad49`,
+a non-root UID, read-only root and backup volume, no service-account token,
+a disposable 512 MiB work volume and a deny-all NetworkPolicy. NetworkPolicy
+enforcement was not independently verified. The fixed-input synthetic test
+script `tests/in_image/pg16_cross_node_orm_lab.py` (SHA-256
+`8fce465902512ac8f9b817c2d7b7f0e778805968b9854f03c206455ff6a44a8a`)
+verified the backup digest, extracted a fresh copy, started PG16 on a private
+Unix socket and used actual Odoo ORM to verify the synthetic partner and raw
+attachment. It changed authentication to trust only in its extracted test
+copy and stopped PG16 before exiting. Both `CROSS_NODE_ODOO_ORM_ATTACHMENT_PASS`
+and `CROSS_NODE_PG16_BACKUP_RESTORE_PARTNER_ATTACHMENT_PASS` were printed;
+the pod exited 0. Earlier attempts failed due to a non-writable temporary
+directory and a nonexistent addon path; both were corrected in the final test.
+
+This is a test-only script for the exact synthetic archive and disposable pod,
+not a general or safe restore tool for customer backups. The test did not run
+Supervisor on the destination, verify custom addons or prove separate sites,
+power, access controls, encryption or production backup readiness. The
+restored database and attachment are synthetic. Existing services and source
+backups were not modified by the test.
