@@ -32,7 +32,7 @@
 
 ## 4. Implement and verify the installation path
 
-- Address the actual CI failure: candidate 0.4.14 currently refuses PG16. Do not remove its guard without a validated conversion path.
+- Keep the validated PG16 startup conversion and run-stage guard. Real-backup rehearsal additionally requires preserving pg_trgm ownership and comparing the equivalent PG16/17 SQL array-cast representations precisely.
 - Any normal addon release must pass the required stable-to-candidate and 0.4.2-to-candidate tests. A one-host test deployment must be explicitly identified as such and managed by Supervisor, with its identity/routing impact recorded.
 - Verify old-image recovery and Supervisor native restore with the real snapshot in isolation before using that procedure on the source.
 
@@ -46,7 +46,7 @@
 ## Current evidence
 
 - Source: addon `1b7b4ce7_odoo18ce` 0.4.2 / PG16.15; still running at initial inspection.
-- Real 0.4.2 upgrade CI failed because PG16 startup conversion is not wired; lint/static success does not imply upgrade success.
+- The integrated candidate passed full CI run 47031712139, including 0.4.2 and 0.4.13 upgrades. New ownership/fingerprint fixes require fresh checks.
 - Real source has six databases, four using pg_trgm; no user tablespaces, replication slots/subscriptions, prepared transactions or invalid indexes found.
 - One database has no installed base module version in the source inventory. Establish its existing condition and compare like-for-like; do not repair it implicitly during the PostgreSQL upgrade.
 
@@ -54,4 +54,8 @@
 
 Native same-slug updates cannot select an unpublished image/version. The existing store must legitimately publish the candidate after required CI succeeds. Implement `rootfs/usr/local/lib/postgres-migrate.py`, dispatch from `00-postgres-init.sh` only for a complete PG16 layout, and retain the run-stage guard. Migration must not start the source cluster or use hard links; upgrade a separate working copy and preserve the original. Required runtime evidence includes actual startup, interrupted conversion refusing restart, and source hashes unchanged.
 
-The Hermes batch currently records an unresolved item and an explicit hold on further runtime migrations. Priority clarification is pending; image export, implementation and isolated synthetic validation can proceed without stopping the actual Odoo service. This is an operational coordination requirement, not a missing SSH permission.
+The owner explicitly approved woowtechshow Odoo priority and pausing other migrations. Shared coordination now records that ownership while retaining Hermes's unresolved state and recovery material. The real cold native backup and independent copy are complete; source PG16 was resumed. The isolated six-database PG17 comparison passes after the discovered extension-owner repair and narrowly scoped SQL representation fix. Application/native recovery and final-image acceptance remain in progress.
+
+The actual PG16 and PG17 copies now both pass Odoo registry, ORM reads and attachment samples for all six databases, including their custom modules. The original native backup has also completed Supervisor restore in an offline HAOS VM: all 20,847 file paths, sizes and contents match. Supervisor changed ownership and twelve modes; native-restored PG16 execution with explicit permission repair remains a separate recovery gate. No source upgrade has occurred.
+
+The owner helper preserves NULL versus empty ACLs, closes rejected connections and refuses enabled DDL event triggers. Focused migration/fingerprint/helper checks pass (178 tests); the eighteen nginx-dependent checks pass using an existing isolated nginx runtime. Fresh CI and the final image's real-data migration remain required before release/cutover.

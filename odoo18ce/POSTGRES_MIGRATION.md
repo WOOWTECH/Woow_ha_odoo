@@ -65,6 +65,15 @@ metadata and must not be pasted into public logs or issues.
   accepted. Checksums (0 or 1) are preserved. Other providers/encodings are refused.
   Nondefault tablespaces, slots, prepared transactions and subscriptions are
   also rejected through the copied cluster's catalogs.
+- The ownership helper supports `plpgsql` and trusted `pg_trgm` 1.6 in `public`.
+  A pg_trgm owner changed by pg_upgrade is restored using supported,
+  transactional SQL on staging: drop only validated dependent non-unique
+  GIN/GiST indexes with RESTRICT, recreate the extension as its original owner,
+  then recreate the indexes as their original owners. Definitions, options,
+  comments, member permissions and member behavior must match. Unknown
+  dependencies, partitioned/constraint/replica/cluster indexes, other tablespaces
+  or unsupported extensions stop the conversion. No catalog UPDATE or broad
+  REASSIGN OWNED is used. Rebuilding indexes adds work to the conversion.
 
 Let `S` be the sum of regular-file apparent lengths rounded up to 4096 bytes,
 plus 4096 bytes per directory. Before creating work, available space must be at
@@ -103,7 +112,8 @@ not a plain password file cannot corrupt the catalog JSON.
    configuration with a private-socket-only configuration. Discard copied
    includes and ALTER SYSTEM settings; disable archive/recovery commands,
    preload libraries, background workers and TCP listeners. Start the copy on
-   private port 55416, inspect its catalog/locale, then stop it.
+   private port 55416, inspect its catalog/locale and snapshot supported extension
+   ownership/dependencies privately, then stop it.
 4. Exclusively create `/data/postgres17-staging`, initialize it with matching
    locale and checksums, and configure it for the same private socket directory
    at `postgres-migration/socket`, port 55417.
@@ -111,7 +121,8 @@ not a plain password file cannot corrupt the catalog JSON.
    `pg_upgrade --copy --jobs=1 --retain`. Both point `--old-datadir` at the work
    copy, never `/data/postgres`. No `--link`, `--clone`, or `--no-sync` is used.
 6. Check clean target control state/checksums. Start staging on the private socket
-   and run `vacuumdb --all --analyze-in-stages --jobs=1` through that socket.
+   and verify/restore extension ownership before running
+   `vacuumdb --all --analyze-in-stages --jobs=1` through that socket.
    Compare database identities, owners, locales and connection flags, and
    postgres/custom-role identities and privilege flags with the work cluster.
    Stop staging and verify both temporary clusters are cleanly shut down.
@@ -220,3 +231,31 @@ comparison and aarch64 build. Later cleanup changes require their own CI result.
 
 PostgreSQL's command contract is documented at
 <https://www.postgresql.org/docs/17/pgupgrade.html>.
+
+### Real backup rehearsal findings on 2026-12-03
+
+The complete earlier candidate passed CI run 47031712139, including both
+0.4.2 and 0.4.13 upgrade paths. A protected native cold backup of woowtechshow
+was then independently copied, authenticated/decrypted and compared against
+the stopped source. Its 20,847 included files matched; declared cache/log/session
+exclusions were accounted for. The original service was resumed on PG16.
+
+The actual six-database restore converted in 164.88 seconds in an isolated
+container. Full comparison found 2,839 tables / 257,457 rows, all sequences and
+2,701 attachment references unchanged, but exposed two gaps in the synthetic
+fixture: four pg_trgm owners changed from the Odoo role to postgres, and the
+deparser changed constant varchar ARRAY-to-text casts in 50 SQL definitions.
+The owner repair recreated 62 dependent indexes on this isolated target and
+verified their metadata; fingerprint v3 narrowly recognizes the equivalent
+array-cast forms. Fresh v3 captures then matched all six databases and files.
+The preserved PG16 content/mode/ownership/inodes remained intact; renaming its
+root directory necessarily changes that directory's ctime.
+
+The updated automatic helper subsequently passed a real synthetic conversion
+with a non-superuser extension owner, dependent GIN index, CHECK/partial-index/
+view array casts, inherited table, trigger and attachment. It used the verified
+candidate runtime with these updated scripts staged separately. This is not a
+claim that the updated release image or actual service has been upgraded.
+Odoo application acceptance, native Supervisor recovery, the new commit's CI
+and a fresh cutover backup remain separate gates. The real source is still
+0.4.2 / PG16.15 at this evidence point.

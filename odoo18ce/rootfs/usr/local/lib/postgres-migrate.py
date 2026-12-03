@@ -26,6 +26,7 @@ import time
 GIB = 1024 ** 3
 OLD_BIN = Path('/usr/lib/postgresql/16/bin')
 NEW_BIN = Path('/usr/lib/postgresql/17/bin')
+EXTENSION_HELPER = Path(__file__).with_name('postgres-extension-owners.py')
 PORTS = (55416, 55417)
 BLOCKERS = ('postgres-init-in-progress', 'postgres-upgrade-hold',
             'postgres-lab-writer-active', 'postgres-migration', 'postgres17-staging')
@@ -467,6 +468,7 @@ min_wal_size = '80MB'
             for name in names:
                 require((bindir / name).is_file() and os.access(bindir / name, os.X_OK),
                         'required PostgreSQL binaries are unavailable')
+        require(EXTENSION_HELPER.is_file(), 'extension ownership helper is unavailable')
         self.marker.mkdir(mode=0o711)  # Atomic ownership of this attempt; never adopt a marker.
         os.chmod(self.marker, 0o711)
         fsync_dir(self.root)
@@ -484,6 +486,10 @@ min_wal_size = '80MB'
             self.configure(self.work)
             self.start_probe(OLD_BIN, self.work, PORTS[0])
             old_catalog = self.catalog(OLD_BIN, self.work, PORTS[0], 16)
+            extension_snapshot = self.cwd / 'extension-owners.json'
+            self.runner.run([sys.executable, EXTENSION_HELPER, 'capture',
+                             '--socket', self.socket, '--port', str(PORTS[0]),
+                             '--snapshot', extension_snapshot])
             self.stop_owned(OLD_BIN, self.work)
             template = next(db for db in old_catalog['databases'] if db['datname'] == 'template0')
             require(template['datlocprovider'] == 'c' and template['encoding'] == 6,
@@ -513,6 +519,13 @@ min_wal_size = '80MB'
             cluster_shape(self.stage, 17)
             require(self.control(NEW_BIN, self.stage) == checksums, 'target checksums differ')
             self.start_probe(NEW_BIN, self.stage, PORTS[1])
+            # pg_upgrade changes extension owners to its restoring user.
+            # Repair only supported pg_trgm/index dependencies transactionally,
+            # on staging, before any data directory can become active.
+            self.runner.run([sys.executable, EXTENSION_HELPER, 'restore',
+                             '--socket', self.socket, '--port', str(PORTS[1]),
+                             '--snapshot', extension_snapshot])
+            self.record('extension-ownership-verified')
             self.runner.run([NEW_BIN / 'vacuumdb', '--all', '--analyze-in-stages',
                              '--jobs=1', '-w', '-h', self.socket, '-p', str(PORTS[1]),
                              '-U', 'postgres'])

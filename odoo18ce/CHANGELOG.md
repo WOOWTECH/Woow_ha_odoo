@@ -19,6 +19,15 @@ must pass before release.
 - A read-only comparison tool checks database identities, rows, sequences,
   Odoo table inheritance, functions/triggers and referenced attachment files.
   Existing missing files or metadata remain visible in the comparison.
+- Preserve the original owner of trusted `pg_trgm` 1.6 during conversion.
+  Supported dependent GIN/GiST indexes are recreated transactionally on the
+  staging copy, retaining their definitions and comments. Unsupported
+  dependencies or changed extension permissions stop conversion before cutover.
+  This fixes a real-backup rehearsal where PostgreSQL changed four extension
+  owners from the Odoo role to the restoring database administrator.
+- Fingerprint format v3 recognizes only the equivalent PG16/PG17 deparser
+  forms for constant varchar arrays cast to text. Other schema differences,
+  ownership, permissions and application data remain significant.
 - CI exercises the cold-copy conversion, including root-owned restored data,
   and the full 0.4.2-to-candidate Odoo upgrade with record/attachment checks.
   The isolated PG16.15-to-PG17.12 fixture has passed; the actual woowtechshow

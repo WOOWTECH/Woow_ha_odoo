@@ -98,6 +98,149 @@ class CopyTests(unittest.TestCase):
                 action()
 
 
+class DefinitionNormalizationTests(unittest.TestCase):
+    old = '(ARRAY[\'first\'::character varying, \'second\'::character varying])::"text"[]'
+    new = 'ARRAY[(\'first\'::character varying)::"text", (\'second\'::character varying)::"text"]'
+
+    def test_pg16_pg17_check_index_view_and_default_shapes(self):
+        templates = (
+            '{}',
+            'CHECK ((("state")::"text" = ANY ({})))',
+            'CHECK ((("state")::"text" <> ALL ({})))',
+            'CREATE INDEX "idx" ON "public"."sample" USING btree ("state") WHERE (("state")::"text" = ANY ({}))',
+            'SELECT "id" FROM "public"."sample" WHERE (("state")::"text" = ANY ({}));',
+        )
+        for template in templates:
+            with self.subTest(shape=template):
+                self.assertEqual(fp.normalize_sql_definition(template.format(self.old)),
+                                 fp.normalize_sql_definition(template.format(self.new)))
+        self.assertEqual(fp.normalize_sql_definition(self.old), self.new)
+        self.assertEqual(fp.normalize_sql_definition(self.new), self.new)
+        self.assertIsNone(fp.normalize_sql_definition(None))
+
+    def test_multiple_arrays_and_idempotence(self):
+        old = 'SELECT ' + self.old + ', ' + self.old.replace('first', 'third')
+        new = 'SELECT ' + self.new + ', ' + self.new.replace('first', 'third')
+        self.assertEqual(fp.normalize_sql_definition(old), new)
+        self.assertEqual(fp.normalize_sql_definition(fp.normalize_sql_definition(old)), new)
+
+    def test_changed_element_order_duplicate_or_type_never_matches(self):
+        swapped = self.new.replace('first', 'temporary').replace('second', 'first').replace('temporary', 'second')
+        for changed in (
+            self.new.replace('first', 'different'), swapped,
+            self.new.replace('second', 'first'),
+            self.new.replace('varying', 'varying(3)'),
+            self.new.replace('character varying', 'character'),
+            self.new.replace('::"text"', '::"varchar"'),
+            self.new.replace('::"text"', '::"TEXT"'),
+            self.new.replace('::"text"', '::public."text"'),
+            self.new.replace('::"text"', '::"text" COLLATE "C"'),
+        ):
+            with self.subTest(mutation=changed):
+                self.assertNotEqual(fp.normalize_sql_definition(self.old), fp.normalize_sql_definition(changed))
+
+    def test_only_unbounded_constant_varchar_elements_are_recognized(self):
+        for expression in (
+            '(ARRAY["state"::character varying])::"text"[]',
+            '(ARRAY[make_value()::character varying])::"text"[]',
+            '(ARRAY[NULL::character varying])::"text"[]',
+            '(ARRAY[\'x\'::character varying(2)])::"text"[]',
+            '(ARRAY[\'x\'::character varying || \'suffix\'])::"text"[]',
+            '(ARRAY[ARRAY[\'x\'::character varying]])::"text"[]',
+            '(ARRAY[])::"text"[]',
+            self.old.replace('"text"[]', '"text"[][]'),
+            self.old.replace('"text"[]', '"varchar"[]'),
+            self.old.replace("'first'", "E'first'"),
+        ):
+            with self.subTest(expression=expression):
+                self.assertEqual(fp.normalize_sql_definition(expression), expression)
+
+    def test_literal_contents_quote_styles_and_comments_are_opaque(self):
+        single = "'" + self.old.replace("'", "''") + "'"
+        escaped = "E'quoted \\' prefix " + self.old.replace("'", "\\'") + "'"
+        quoted_identifier = '"' + self.old.replace('"', '""') + '"'
+        protected = [single, escaped, quoted_identifier, 'U&' + single, 'N' + single,
+                     '$$' + self.old + '$$', '$tag$' + self.old + '$tag$',
+                     '$雪$' + self.old + '$雪$', '$🔒$' + self.old + '$🔒$',
+                     '-- ' + self.old + '\n',
+                     '/* outer /* ' + self.old + ' */ still ' + self.old + ' */']
+        for expression in protected:
+            with self.subTest(quoted=expression):
+                self.assertEqual(fp.normalize_sql_definition(expression), expression)
+                # The real expression after the opaque token still normalizes.
+                self.assertEqual(fp.normalize_sql_definition(expression + '\n; ' + self.old),
+                                 expression + '\n; ' + self.new)
+        barrier = self.old.replace(', ', ', /* do not rewrite */ ')
+        self.assertEqual(fp.normalize_sql_definition(barrier), barrier)
+
+    def test_literal_bytes_and_surrounding_parentheses_are_preserved(self):
+        old = self.old.replace('first', "a''b").replace('second', r'a\path')
+        new = self.new.replace('first', "a''b").replace('second', r'a\path')
+        self.assertEqual(fp.normalize_sql_definition(old), new)
+        self.assertEqual(fp.normalize_sql_definition('((' + old + '))'), '((' + new + '))')
+        self.assertNotEqual(fp.normalize_sql_definition('(' + old + ')'), fp.normalize_sql_definition(new))
+        self.assertNotEqual(fp.normalize_sql_definition(old), fp.normalize_sql_definition(new.replace(r'a\path', 'apath')))
+
+    def test_unterminated_quotes_and_comments_preserve_whole_definition(self):
+        for suffix in (" '", ' E\'unfinished\\', ' "', ' /* nested /* */', ' $tag$body'):
+            sql = self.old + suffix
+            self.assertEqual(fp.normalize_sql_definition(sql), sql)
+
+    def test_whitespace_and_builtin_text_spelling_inside_matched_grammar(self):
+        variant = self.old.replace('ARRAY[', 'array [ ').replace('::', ' :: ').replace('"text"', 'text')
+        self.assertEqual(fp.normalize_sql_definition(variant), self.new)
+        self.assertEqual(fp.normalize_sql_definition(self.new.replace('"text"', 'text')), self.new)
+
+    def inventory(self, expression, owner='owner', acl=None):
+        cursor = mock.Mock()
+
+        def answer():
+            sql, params = cursor.execute.call_args.args
+            if 'SELECT c.oid' in sql:
+                return [(10, 'public', 'sample', 'r', owner, acl or [], [], 'd'),
+                        (20, 'public', 'sample_view', 'v', owner, [], [], 'd'),
+                        (30, 'public', 'sample_idx', 'i', owner, [], [], 'd')]
+            if 'SELECT n.nspname,pg_get_userbyid(n.nspowner)' in sql:
+                return [('public', owner, [])]
+            if 'FROM pg_inherits' in sql or 'FROM pg_default_acl' in sql:
+                return []
+            if 'FROM pg_attribute' in sql:
+                return [('choices', 'text[]', False, expression if params[0] == 10 else None,
+                         '', '', None, None, [], 'pg_catalog', '_text', 'pg_catalog', 'text', 'A', True, 0)]
+            if 'FROM pg_constraint' in sql:
+                return [('choices_check', 'c', False, False, True,
+                         'CHECK (cardinality(' + expression + ') > 0)', True, 0, False)]
+            if 'pg_get_viewdef' in sql:
+                return [('SELECT ' + expression + ' AS choices',)]
+            if 'pg_get_indexdef' in sql:
+                return [('CREATE INDEX sample_idx ON public.sample (choices) WHERE choices = ' + expression,
+                         True, True, False, False, False, False, False)]
+            self.fail('unexpected catalog query')
+
+        cursor.fetchall.side_effect = answer
+        return fp.schema_inventory(cursor)
+
+    def test_catalog_wiring_normalizes_only_sql_fields(self):
+        before, after = self.inventory(self.old), self.inventory(self.new)
+        self.assertEqual(before, after)
+        self.assertNotEqual(before, self.inventory(self.new.replace('second', 'different')))
+        self.assertNotEqual(before, self.inventory(self.new, owner='changed_owner'))
+        self.assertNotEqual(before, self.inventory(self.new, acl=['other=r/owner']))
+
+    def test_actual_table_values_are_not_sql_normalized(self):
+        before, after = fp.CopyHash(), fp.CopyHash()
+        before.write(json.dumps({'value': self.old}) + '\n')
+        after.write(json.dumps({'value': self.new}) + '\n')
+        self.assertNotEqual(before.result(), after.result())
+
+    def test_v2_reports_cannot_silently_compare_under_new_rules(self):
+        self.assertEqual(fp.FORMAT, 'odoo-pg16-pg17-fingerprint-v3')
+        previous = report()
+        previous['format'] = 'odoo-pg16-pg17-fingerprint-v2'
+        with self.assertRaises(fp.FingerprintError):
+            fp.compare(previous, report())
+
+
 class FileTests(TempCase):
     def test_valid_missing_corrupt_size_and_reference_digest(self):
         row, path = self.attachment()

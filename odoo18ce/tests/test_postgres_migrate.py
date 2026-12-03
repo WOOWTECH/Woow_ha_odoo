@@ -133,6 +133,7 @@ def test_copy_upgrade_retains_original_and_uses_c_locale(setup):
     assert copied.read_bytes() == original.read_bytes()
     assert copied.stat().st_ino != original.stat().st_ino
     assert all(path != source and source not in path.parents for path in s.chowns)
+
     commands = s.runner.commands
     upgrades = [argv for argv in commands if Path(argv[0]).name == 'pg_upgrade']
     assert len(upgrades) == 2 and '--check' in upgrades[0] and '--check' not in upgrades[1]
@@ -152,6 +153,23 @@ def test_copy_upgrade_retains_original_and_uses_c_locale(setup):
                (s.migration.completed / 'journal.jsonl').read_text().splitlines()]
     assert journal[-4:] == ['retain-source-intent', 'source-retained', 'target-activated', 'complete']
     assert m.Migration(s.root).execute() == 'existing'
+
+
+def test_extension_ownership_failure_never_activates_target(setup):
+    s = setup
+    source = make_cluster(s.migration.source)
+    before = content_snapshot(source)
+
+    def refuse_restore(argv):
+        if str(m.EXTENSION_HELPER) in argv and 'restore' in argv:
+            raise m.MigrationError('unsupported extension dependency')
+
+    s.runner.hook = refuse_restore
+    with pytest.raises(m.MigrationError, match='extension dependency'):
+        s.migration.execute()
+    assert content_snapshot(source) == before
+    assert s.migration.marker.is_dir() and s.migration.stage.is_dir()
+    assert not s.migration.retained.exists() and not s.migration.completed.exists()
 
 
 @pytest.mark.parametrize('major', [None, 17])

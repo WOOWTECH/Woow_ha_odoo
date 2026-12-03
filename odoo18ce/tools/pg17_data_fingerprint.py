@@ -25,6 +25,11 @@ constraint locality and inheritance counts. COPY uses ONLY on every ordinary
 table, so descendant rows are not counted again through their ancestors.
 SQL definitions use PostgreSQL's non-pretty deparser. PG16/17
 locale catalog names are normalized. Extension versions remain significant.
+Format v3 also canonicalizes one deparser change in column defaults,
+constraints, indexes and views: a constant character-varying ARRAY cast to
+text[] versus the same constants individually cast to text. Literal spelling,
+element order and every other cast/expression remain significant. This does
+not normalize table data, routine/trigger bodies, ownership or permissions.
 
 Supported scope: ordinary public tables (including inheritance), sequences, views, indexes, default
 constraints, SQL/PLpgSQL functions/procedures and triggers, and plpgsql/pg_trgm.
@@ -58,7 +63,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-FORMAT = "odoo-pg16-pg17-fingerprint-v2"
+FORMAT = "odoo-pg16-pg17-fingerprint-v3"
 MAX_CONFIG = 128 * 1024
 USER_NAMESPACE = "n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'"
 BUILTIN_TYPES = frozenset({
@@ -92,6 +97,153 @@ def identifier(value):
 
 def qualified(schema, name):
     return identifier(schema) + "." + identifier(name)
+
+
+_SQL_WORD = re.compile(r"[A-Za-z_\x80-\U0010ffff][A-Za-z_0-9$\x80-\U0010ffff]*")
+_SQL_DOLLAR = re.compile(r"\$(?:[A-Za-z_\x80-\U0010ffff][A-Za-z_0-9\x80-\U0010ffff]*)?\$")
+
+
+def _definition_tokens(sql):
+    """Spans, not a SQL reformatter. Comments/quoted bodies are opaque barriers.
+
+    The connection fixes standard_conforming_strings=on. E/U& quotes still
+    need escape-aware scanning so apparent SQL inside them is never visited.
+    Incomplete quotes/comments return None, preserving the whole definition.
+    """
+    result, pos, size = [], 0, len(sql)
+    while pos < size:
+        start = pos
+        if sql[pos] in " \t\r\n\f\v":
+            pos += 1
+            continue
+        kind = "symbol"
+        if sql.startswith("--", pos):
+            kind = "opaque"
+            while pos < size and sql[pos] not in "\r\n":
+                pos += 1
+        elif sql.startswith("/*", pos):
+            kind, depth, pos = "opaque", 1, pos + 2
+            while pos < size and depth:
+                if sql.startswith("/*", pos):
+                    depth, pos = depth + 1, pos + 2
+                elif sql.startswith("*/", pos):
+                    depth, pos = depth - 1, pos + 2
+                else:
+                    pos += 1
+            if depth:
+                return None
+        else:
+            dollar = _SQL_DOLLAR.match(sql, pos)
+            quote = re.match(r"(?:[eEbBxXnN]|[uU]&)?'|(?:[uU]&)?\"", sql[pos:pos + 3])
+            if dollar:
+                kind = "opaque"
+                end = sql.find(dollar[0], dollar.end())
+                if end < 0:
+                    return None
+                pos = end + len(dollar[0])
+            elif quote:
+                prefix = quote[0][:-1]
+                delimiter = quote[0][-1]
+                kind = "string" if not prefix and delimiter == "'" else "quoted"
+                pos += len(quote[0])
+                while pos < size:
+                    if sql[pos] == delimiter:
+                        if pos + 1 < size and sql[pos + 1] == delimiter:
+                            pos += 2
+                            continue
+                        pos += 1
+                        break
+                    if prefix.lower() in ("e", "u&") and sql[pos] == "\\":
+                        pos += 2
+                    else:
+                        pos += 1
+                else:
+                    return None
+                if pos > size:
+                    return None
+            elif word := _SQL_WORD.match(sql, pos):
+                kind, pos = "word", word.end()
+            else:
+                pos += 2 if sql.startswith("::", pos) else 1
+        result.append((kind, sql[start:pos], start, pos))
+    return result
+
+
+def normalize_sql_definition(sql):
+    """Only the proven PG16/17 constant varchar ARRAY -> text deparser change.
+
+    Recognize (ARRAY['x'::character varying, ...])::text[] or
+    ARRAY[('x'::character varying)::text, ...]. No typmods, NULLs, expressions,
+    nested arrays, qualified/custom types, comments or prefixed strings are
+    accepted inside that grammar. Other parentheses and bytes stay intact.
+    """
+    if sql is None:
+        return None
+    tokens = _definition_tokens(sql)
+    if tokens is None:
+        return sql
+
+    def token(index, spelling):
+        return (index < len(tokens) and tokens[index][0] in ("word", "symbol")
+                and tokens[index][1].lower() == spelling)
+
+    def text_type(index):
+        return token(index, "text") or (index < len(tokens) and tokens[index][:2] == ("quoted", '"text"'))
+
+    def match(index, whole):
+        if whole:
+            if not token(index, "("):
+                return None
+            index += 1
+        if not token(index, "array") or not token(index + 1, "["):
+            return None
+        index += 2
+        literals = []
+        while True:
+            if not whole:
+                if not token(index, "("):
+                    return None
+                index += 1
+            if (index >= len(tokens) or tokens[index][0] != "string"
+                    or not token(index + 1, "::") or not token(index + 2, "character")
+                    or not token(index + 3, "varying")):
+                return None
+            literals.append(tokens[index][1])
+            index += 4
+            if not whole:
+                if not token(index, ")") or not token(index + 1, "::") or not text_type(index + 2):
+                    return None
+                index += 3
+            if token(index, ","):
+                index += 1
+                continue
+            if not token(index, "]"):
+                return None
+            index += 1
+            break
+        if whole:
+            if (not token(index, ")") or not token(index + 1, "::") or not text_type(index + 2)
+                    or not token(index + 3, "[") or not token(index + 4, "]")):
+                return None
+            index += 5
+            # Never consume only the prefix of a differently dimensioned cast.
+            if token(index, "["):
+                return None
+        canonical = "ARRAY[" + ", ".join("(" + value + '::character varying)::"text"'
+                                        for value in literals) + "]"
+        return index, canonical
+
+    parts, copied, index = [], 0, 0
+    while index < len(tokens):
+        found = match(index, whole=True) or match(index, whole=False)
+        if found is None:
+            index += 1
+            continue
+        end, canonical = found
+        parts.extend((sql[copied:tokens[index][2]], canonical))
+        copied, index = tokens[end - 1][3], end
+    parts.append(sql[copied:])
+    return "".join(parts)
 
 
 def absolute_parts(value):
@@ -336,7 +488,8 @@ def columns_for(cursor, oid):
         array = c[9] == "pg_catalog" and c[13] == "A" and c[11] == "pg_catalog" and c[12] in BUILTIN_TYPES
         if not (scalar or array):
             raise FingerprintError("unsupported_column_type")
-    return [c[0] for c in columns], [c[:9] + c[14:16] for c in columns]
+    return [c[0] for c in columns], [c[:3] + (normalize_sql_definition(c[3]),) + c[4:9] + c[14:16]
+                                   for c in columns]
 
 
 def inheritance_topology(cursor):
@@ -406,19 +559,21 @@ def schema_inventory(cursor):
             column_map[(schema, name)] = columns
             if kind == "r":
                 details.append(parents.get((schema, name), []))
-                details.append(rows(cursor, """SELECT conname,contype,condeferrable,condeferred,
+                constraints = rows(cursor, """SELECT conname,contype,condeferrable,condeferred,
                     convalidated,pg_get_constraintdef(oid,false),conislocal,coninhcount,connoinherit
                     FROM pg_constraint
                     WHERE conrelid=%s ORDER BY conname COLLATE "C"
-                    """, (oid,)))
+                    """, (oid,))
+                details.append([c[:5] + (normalize_sql_definition(c[5]),) + c[6:] for c in constraints])
                 tables.append((schema, name, columns, {"identity_sha256": identity,
                                                        "schema_sha256": digest(details)}))
             else:
-                details.append(one(cursor, "SELECT pg_get_viewdef(%s,false)", (oid,))[0])
+                details.append(normalize_sql_definition(one(cursor, "SELECT pg_get_viewdef(%s,false)", (oid,))[0]))
         elif kind == "i":
-            details.append(one(cursor, """SELECT pg_get_indexdef(indexrelid),indisvalid,indisready,
+            index = one(cursor, """SELECT pg_get_indexdef(indexrelid),indisvalid,indisready,
                 indisunique,indisprimary,indisexclusion,indisreplident,indnullsnotdistinct
-                FROM pg_index WHERE indexrelid=%s""", (oid,)))
+                FROM pg_index WHERE indexrelid=%s""", (oid,))
+            details.append((normalize_sql_definition(index[0]),) + index[1:])
         elif kind == "S":
             details.append(one(cursor, """SELECT format_type(seqtypid,NULL),seqstart::text,
                 seqincrement::text,seqmax::text,seqmin::text,seqcache::text,seqcycle
