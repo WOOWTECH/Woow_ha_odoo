@@ -132,8 +132,8 @@ RUN echo "layer (a) refreshed ${LAYER_A_REFRESH}" \
 #    `odoo-deb-depends.txt` missed is installed into this layer, where it
 #    makes (b) bigger and never breaks the build.
 # ──────────────────────────────────────────────
-ARG ODOO_DEB_VERSION="18.0.20260930"
-ARG ODOO_DEB_SHA256="f145bc847ac70db61e0c8327cbf0611844e698952b65518b4133332073d224c2"
+ARG ODOO_DEB_VERSION="18.0.20261206"
+ARG ODOO_DEB_SHA256="5c628f78c3461bb1c140e7fd5322fb705cc9fbbb54a01088ae8a1cebd013defd"
 RUN apt-get update \
     && curl -fsSL \
         "https://nightly.odoo.com/18.0/nightly/deb/odoo_${ODOO_DEB_VERSION}_all.deb" \

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Odoo nightly package 18.0.20260930 -> 18.0.20261206.
+
 - Add PGDG's pgvector 0.8.7 package for PostgreSQL 17, pinned by package
   version and per-architecture SHA-256, and generate the `en_US.utf8` locale.
   This supplies runtime prerequisites for compatible logical restores; it
