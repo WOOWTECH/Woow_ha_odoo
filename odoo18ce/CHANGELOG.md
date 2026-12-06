@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Debian base image bookworm-2026.10.0 -> bookworm-2026.11.1.
+
 - Add PGDG's pgvector 0.8.7 package for PostgreSQL 17, pinned by package
   version and per-architecture SHA-256, and generate the `en_US.utf8` locale.
   This supplies runtime prerequisites for compatible logical restores; it
