@@ -30,7 +30,7 @@ configuration:
   workers:
     name: 工作行程數
     description: >-
-      Odoo 工作行程（Worker）數量。（預設：0）
+      Odoo 工作行程（Worker）數量。（預設：2）
       設定為 0 啟用單行程模式（建議用於樹莓派或低記憶體環境）。
       多核心伺服器建議值：CPU 核心數 × 2 + 1。
   max_cron_threads:
@@ -132,5 +132,9 @@ configuration:
       SMTP 連線使用 SSL/TLS 加密。（預設：true）
 
 network:
-  8069/tcp: Cloudflare 內部 origin（不映射至 HA Host）
-  8072/tcp: gevent WebSocket 內部埠（不映射至 HA Host）
+  8069/tcp: >-
+    Odoo 網頁直接入口，預設開在主機的 8069 埠。來源在「信任的區網網段」內的可完整存取
+    （含資料庫管理員）；其他來源（例如 Cloudflare 通道）維持受限的公開層級。
+  8072/tcp: >-
+    Odoo WebSocket（即時通知與聊天）直接入口，預設開在主機的 8072 埠，
+    套用與 8069 相同的區網／公開層級限制。
