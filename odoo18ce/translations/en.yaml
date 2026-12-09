@@ -117,7 +117,7 @@ configuration:
   smtp_port:
     name: SMTP Port
     description: >-
-      SMTP server port. (Default: 465 for SSL)
+      SMTP server port. (Default: 587, used with STARTTLS)
   smtp_user:
     name: SMTP User
     description: >-
@@ -129,7 +129,10 @@ configuration:
   smtp_ssl:
     name: SMTP SSL
     description: >-
-      Use SSL/TLS for SMTP connection. (Default: true)
+      Encrypt the SMTP connection with STARTTLS. In Odoo's server-wide settings
+      this option means STARTTLS (normally port 587), not SSL on port 465.
+      For a server that needs SSL on 465, add it in Odoo under Settings >
+      Technical > Outgoing Mail Servers and choose SSL/TLS. (Default: true)
 
 network:
   8069/tcp: >-

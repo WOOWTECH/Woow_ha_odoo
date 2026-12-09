@@ -117,7 +117,7 @@ configuration:
   smtp_port:
     name: SMTP 埠
     description: >-
-      SMTP 伺服器連接埠。（預設：465，SSL 加密）
+      SMTP 伺服器連接埠。（預設：587，搭配 STARTTLS 加密）
   smtp_user:
     name: SMTP 帳號
     description: >-
@@ -129,7 +129,9 @@ configuration:
   smtp_ssl:
     name: SMTP SSL
     description: >-
-      SMTP 連線使用 SSL/TLS 加密。（預設：true）
+      以 STARTTLS 加密 SMTP 連線。Odoo 伺服器層設定的這個選項就是 STARTTLS
+      （通常搭配 587 埠），不是 465 埠的 SSL。寄信伺服器只接受 465 的 SSL 時，
+      請改在 Odoo「設定 → 技術 → 外送郵件伺服器」新增，加密方式選 SSL/TLS。（預設：開啟）
 
 network:
   8069/tcp: >-

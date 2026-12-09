@@ -133,7 +133,7 @@ options:
   default_db: ""
   email_from: ""
   smtp_server: ""
-  smtp_port: 465
+  smtp_port: 587
   smtp_user: ""
   smtp_password: ""
   smtp_ssl: true
