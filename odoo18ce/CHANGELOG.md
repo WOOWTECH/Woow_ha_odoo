@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.15 — 2026-12-14
 
 - 修正寄信預設值：Odoo 伺服器層設定的 `smtp_ssl` 實際上是 STARTTLS，原本預設的
   465 埠搭配它會連不上（465 要求一連上就加密）。新安裝的預設埠改為 587，設定頁的
@@ -10,6 +10,14 @@
   原本寫「內部埠、不映射至 HA 主機」，實際上兩個埠預設都開在主機上（8069 是
   Odoo 網頁直接入口、8072 是 WebSocket，都套用「信任的區網網段」的存取限制）；
   「工作行程數」的預設值原本寫 0，實際是 2。只改說明文字，設定與行為不變。
+- A fresh installation no longer stops while its first database initialization
+  is still running. Odoo initializes a new database before it answers HTTP, and
+  nginx used to give up after 120 probes and halt the container, although the
+  container's health check allows 600 seconds to start. nginx now waits for the
+  Odoo login page and the JSON-RPC filter's health endpoint for up to 600
+  seconds, measured on a monotonic clock that also bounds each probe, and starts
+  only after both answer. If they have not answered within 600 seconds the
+  container still stops, with a log line that names the limit.
 - Add PGDG's pgvector 0.8.7 package for PostgreSQL 17, pinned by package
   version and per-architecture SHA-256, and generate the `en_US.utf8` locale.
   This supplies runtime prerequisites for compatible logical restores; it
