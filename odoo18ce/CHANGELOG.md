@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Odoo nightly package 18.0.20260930 -> 18.0.20261214.
+
 - 更正文件與設定頁翻譯的幾處說明（只改說明文字，設定與行為不變）：`DOCS.md`
   選項表的 `workers` 預設值原本寫 0，實際是 2；`README.md` 埠表原本把 8069
   寫成 Cloudflare 專用的內部埠，實際上 8069／8072 預設都開在主機上，並套用
