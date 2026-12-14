@@ -1,0 +1,56 @@
+---
+# Branch-only verification of released bytes, independent of PR builds.
+name: Check published Odoo 0.4.14 to 0.4.15
+
+on:
+  push:
+    branches: [assist/settings-published-0415]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: published-odoo-0415
+  cancel-in-progress: false
+
+jobs:
+  upgrade:
+    if: github.repository == 'WOOWTECH/Woow_ha_odoo' && !github.event.deleted
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          repository: WOOWTECH/Woow_HA_App_Store
+          ref: a9f01375d67c1a64881c5f9b055f5c4cf885b6dd
+          path: .ci-upgrade-tooling
+          sparse-checkout: .addon-sync
+          persist-credentials: false
+      - name: Verify test inputs and runner capacity
+        run: |
+          set -euo pipefail
+          df -h /
+          test "$(df --output=avail -k / | tail -1)" -ge 10485760
+          git diff --quiet 9a3f736e120d5d59471b3e4ebfee0e1a26f5835c HEAD -- odoo18ce/config.yaml odoo18ce/upgrade-check
+          git show 9aa160ccb78e4fdebbcbff1860a12ebeec7377c3:odoo18ce/config.yaml > "$RUNNER_TEMP/previous.yaml"
+          cd .ci-upgrade-tooling/.addon-sync
+          echo "a455f1cddc96f134e84e784ed5b3ee8dcbcbcf09b4a380327bdbe4cde0bb53fb  upgrade_runtime.py" | sha256sum -c -
+          python3 -m venv "$RUNNER_TEMP/upgrade-venv"
+          "$RUNNER_TEMP/upgrade-venv/bin/python" -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Start both published images and verify the upgrade under the Store mock Supervisor
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/upgrade-venv/bin/python" odoo18ce/tests/in_image/check_published_0415.py "${{ matrix.arch }}"
