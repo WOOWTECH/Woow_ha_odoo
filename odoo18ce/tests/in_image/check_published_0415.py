@@ -1,4 +1,4 @@
-"""Exercise the two published images with the Store's real Odoo data hooks.
+"""Exercise the same published image before and after a cold restore with the Store's real Odoo data hooks.
 
 Run on a clean, native GitHub-hosted Linux runner. Only the Supervisor is
 simulated. Do not accept a tag, a locally built image or a startup-only report.
@@ -14,20 +14,11 @@ from pathlib import Path
 
 
 DIGESTS = {
-    "amd64": (
-        "c00ca9e1ae3aa3251c3418a48d02700aea06fd15f1e5562c4ce6c8f46d2cfcc9",
-        "b0723200fff01c45666b9e642571cffb3392ebac59bc9e3ee664c3770e918b94",
-    ),
-    "aarch64": (
-        "89f1215b2c5a7944064daa94ce5e27b9e71c826a67f2e6e09e5a3166ce1f4788",
-        "2fc32fb533baf461282ee235a32f99dd4b68c4a0886da7fb77030d35a4817dfe",
-    ),
+    "amd64": "b0723200fff01c45666b9e642571cffb3392ebac59bc9e3ee664c3770e918b94",
+    "aarch64": "2fc32fb533baf461282ee235a32f99dd4b68c4a0886da7fb77030d35a4817dfe",
 }
-CONFIG_HASHES = (
-    "61df90078ebf25fa7e0a43000c4ded3d2eda75cddcd564c5ee6d0d5e145afba0",
-    "1e2575e89a1b97f9e4b1068684a9ded4a06c87d5881c80228ce90670dd0d4f81",
-)
-VERSIONS = ("0.4.14", "0.4.15")
+CONFIG_HASH = "1e2575e89a1b97f9e4b1068684a9ded4a06c87d5881c80228ce90670dd0d4f81"
+VERSIONS = ("0.4.15", "0.4.15")
 CHECKS = {
     "seed": ["Odoo ready", "database created", "administrator logs in", "partner created",
              "attachment in filestore", "modules installed"],
@@ -42,7 +33,7 @@ def require(condition, message):
 
 
 def references(arch):
-    return [f"ghcr.io/woowtech/woow-ha-odoo-{arch}@sha256:{digest}" for digest in DIGESTS[arch]]
+    return [f"ghcr.io/woowtech/woow-ha-odoo-{arch}@sha256:{DIGESTS[arch]}"] * 2
 
 
 def verify(report, arch):
@@ -68,11 +59,10 @@ def verify(report, arch):
 def main(arch):
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "requires a disposable hosted runner")
     require(platform.machine() == {"amd64": "x86_64", "aarch64": "aarch64"}[arch], "wrong native runner")
-    root = Path(os.environ["RUNNER_TEMP"])
-    configs = [root / "previous.yaml", Path("odoo18ce/config.yaml")]
-    require(tuple(sha256(p.read_bytes()).hexdigest() for p in configs) == CONFIG_HASHES, "config drift")
+    config = Path("odoo18ce/config.yaml")
+    require(sha256(config.read_bytes()).hexdigest() == CONFIG_HASH, "config drift")
     images = references(arch)
-    for image, version in zip(images, VERSIONS, strict=True):
+    for image, version in zip(images[:1], VERSIONS[:1], strict=True):
         subprocess.run(["docker", "pull", "--quiet", image], check=True)
         (meta,) = json.loads(subprocess.check_output(["docker", "image", "inspect", image]))
         labels = meta["Config"]["Labels"]
@@ -82,17 +72,11 @@ def main(arch):
                 "wrong image, architecture or version")
         print(f"Pulled {image} ({version}) on {platform.machine()}", flush=True)
 
-    out = root / "published-odoo"
-    out.mkdir()
-    subprocess.run([
-        sys.executable, ".ci-upgrade-tooling/.addon-sync/upgrade_runtime.py",
-        "--name", "odoo18ce", "--addon-dir", "odoo18ce",
-        "--old-image", images[0], "--old-config", configs[0],
-        "--new-image", images[1], "--new-config", configs[1],
-        "--report-dir", out, "--summary", os.environ["GITHUB_STEP_SUMMARY"],
-    ], check=True)
-    proof = verify(json.loads((out / "odoo18ce.json").read_text()), arch)
-    print("PUBLISHED_UPGRADE_OK " + json.dumps(proof, sort_keys=True))
+    import cold_0415
+    report, record = cold_0415.run(images[0], config)
+    proof = verify(report, arch)
+    proof["cold"] = record
+    print("PUBLISHED_COLD_RESTORE_OK " + json.dumps(proof, sort_keys=True))
 
 
 if __name__ == "__main__":
