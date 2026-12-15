@@ -14,8 +14,7 @@ configuration:
     name: 時區
     description: >-
       Odoo 和 PostgreSQL 使用的時區。（預設：Asia/Taipei）
-      可在此查詢您的時區識別碼：
-      https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
+      請輸入 IANA 時區識別碼，例如 Asia/Tokyo。
   default_db:
     name: 預設資料庫
     description: >-

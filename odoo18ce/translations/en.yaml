@@ -14,7 +14,7 @@ configuration:
     name: Timezone
     description: >-
       Timezone for Odoo and PostgreSQL. (Default: Asia/Taipei)
-      See: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
+      Use an IANA time zone identifier such as Asia/Tokyo.
   default_db:
     name: Default Database
     description: >-
