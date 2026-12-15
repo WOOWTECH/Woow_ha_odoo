@@ -102,7 +102,7 @@ configuration:
       啟用 Odoo 開發模式。啟用後包含資源重新載入和除錯工具等
       所有開發功能。（預設：false）
   log_level:
-    name: 日誌等級
+    name: 記錄等級
     description: >-
       Odoo 日誌輸出等級。（預設：info）
   email_from:
