@@ -82,7 +82,7 @@ schema:
 
   # Developer
   dev_mode: "bool?"
-  log_level: "list(info|debug|warn|error|critical)?"
+  log_level: "list(info|warn|error|critical|debug)?"
 
   # SMTP (all optional)
   email_from: "str?"
