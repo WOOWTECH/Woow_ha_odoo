@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Debian base image bookworm-2026.10.0 -> bookworm-2026.11.1.
+
 ## 0.4.18 — 2026-12-17
 
 ### Changed
