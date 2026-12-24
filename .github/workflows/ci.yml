@@ -57,10 +57,12 @@ jobs:
           mapfile -t scripts < <(
             find "${ADDON_DIR}/rootfs/etc/cont-init.d" "${ADDON_DIR}/rootfs/etc/services.d" -type f
             echo "${ADDON_DIR}/rootfs/usr/local/bin/odoo-maintenance-bootstrap"
+            echo "${ADDON_DIR}/rootfs/usr/local/bin/odoo-first-database"
             echo "${ADDON_DIR}/rootfs/usr/local/bin/odoo-rewrite-apply"
             echo "${ADDON_DIR}/rootfs/usr/local/bin/odoo-canonical-catchup"
             echo "${ADDON_DIR}/rootfs/usr/local/lib/supervisor-read.sh"
             echo "${ADDON_DIR}/rootfs/usr/local/lib/postgres-layout.sh"
+            echo "${ADDON_DIR}/tests/in_image/first_database.sh"
             echo "${ADDON_DIR}/tests/in_image/postgres_after_restore.sh"
             echo "docs/runbooks/slow-link-pull.sh"
           )
@@ -466,6 +468,15 @@ jobs:
               "not a finding."
             exit 1
           fi
+
+      # A new install must open on the login page of a finished database; an
+      # install that has one must not be touched. The script's header says
+      # what each start reads.
+      - name: In-image contract (first database)
+        run: |
+          set -euo pipefail
+          timeout -k 30 2400 bash "${ADDON_DIR}/tests/in_image/first_database.sh" \
+            woow-ha-odoo-amd64:ci
 
       - name: In-image contract (PG17 vector and source locale)
         run: |
