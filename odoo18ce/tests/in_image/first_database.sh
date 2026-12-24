@@ -90,7 +90,7 @@ installing() {
         "SELECT count(*) > 3 FROM ir_module_module WHERE state = 'installed'")" = "t" ]
 }
 
-self_checked() { logs "$1" | grep -q "Self-check: .*the restricted tier"; }
+self_checked() { logs "$1" | grep "Self-check: .*the restricted tier" >/dev/null; }
 
 # Prints what a browser gets: where `/` ends, whether the login page offers
 # the database manager, and what each sign-in answers.
@@ -198,7 +198,7 @@ start "${RUN}-again"
 wait_until "${RUN}-again" "${SERVED_WITHIN}" "the login page answers" served "${RUN}-again"
 expect "database after a restart" \
     "$(sql "${RUN}-again" postgres "SELECT oid FROM pg_database WHERE datname = 'odoo'")" "${created}"
-if logs "${RUN}-again" | grep -q "Creating database"; then fail "a restart created a database"; fi
+if logs "${RUN}-again" | grep "Creating database" >/dev/null; then fail "a restart created a database"; fi
 expect "browser after a restart" "$(browse "${RUN}-again" | tr '\n' ';')" \
     "front=/web/login;form=True;manager=False;own=admin odoo;default=refused;"
 sql "${RUN}-again" odoo "DELETE FROM ir_config_parameter WHERE key = 'woow.first_database'"
@@ -209,8 +209,8 @@ say "restarted: the same database, nothing created"
 start "${RUN}-older"
 wait_until "${RUN}-older" "${SERVED_WITHIN}" "the login page answers" served "${RUN}-older"
 expect "databases of an older install" "$(databases "${RUN}-older")" "odoo"
-if logs "${RUN}-older" | grep -q "Creating database"; then fail "an older install got a database"; fi
-browse "${RUN}-older" | grep -qx "manager=True" \
+if logs "${RUN}-older" | grep "Creating database" >/dev/null; then fail "an older install got a database"; fi
+browse "${RUN}-older" | grep -x "manager=True" >/dev/null \
     || fail "an older install lost the database manager link"
 say "older install: nothing created, database manager still offered"
 say "ok"
