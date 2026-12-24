@@ -135,6 +135,7 @@ PY
 
 # What the administrator does under Preferences; the password is on stdin.
 change_in_odoo() {
+    # shellcheck disable=SC2016 # expanded by the sh in the container
     "${ENGINE}" exec -i "$1" sh -c 'WOOW_ADMIN_PASSWORD="$(cat)" s6-setuidgid odoo /usr/bin/odoo shell \
         -c /data/odoo.conf -d odoo --no-http < /usr/local/lib/admin_password.py' >/dev/null 2>&1
 }
