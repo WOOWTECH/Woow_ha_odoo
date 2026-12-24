@@ -3,8 +3,10 @@
 # Build tier: a new install opens on the login page of a finished database.
 #
 # One data volume, all in the image under test:
-#   1. A start on empty data is killed while it installs the first database.
-#      Nothing that looks like a finished database may be left.
+#   1. A start on empty data is stopped while it installs the first database.
+#      Nothing that looks like a finished database may be left. (A kill is not
+#      used: 00-postgres-init.sh holds any start after an unclean PostgreSQL
+#      stop for the operator, whatever Odoo was doing.)
 #   2. The next start finishes one. `/` leads to the login page, which offers
 #      no database manager; `admin` signs in with the Admin Master Password
 #      and not with `admin`; the modules, language, time zone, country and
@@ -42,7 +44,7 @@ fail() { say "FAIL: $*"; exit 1; }
 
 cleanup() {
     local name
-    for name in "${RUN}-killed" "${RUN}-created" "${RUN}-again" "${RUN}-older" "${STUB}"; do
+    for name in "${RUN}-stopped" "${RUN}-created" "${RUN}-again" "${RUN}-older" "${STUB}"; do
         "${ENGINE}" rm -f "${name}" >/dev/null 2>&1 || true
     done
     "${ENGINE}" volume rm -f "${RUN}" >/dev/null 2>&1 || true
@@ -159,12 +161,12 @@ PY
 wait_until "${STUB}" 30 "the Supervisor stub answers" \
     "${ENGINE}" exec "${STUB}" curl -fsS "http://127.0.0.1:${STUB_PORT}/addons/self/info"
 
-# ---------- 1. Killed while it installs ----------
-start "${RUN}-killed"
-wait_until "${RUN}-killed" "${SERVED_WITHIN}" "modules are being installed" installing "${RUN}-killed"
-expect "databases while installing" "$(databases "${RUN}-killed")" "woow_first_setup"
-"${ENGINE}" kill "${RUN}-killed" >/dev/null
-say "killed while installing: only the unfinished database exists"
+# ---------- 1. Stopped while it installs ----------
+start "${RUN}-stopped"
+wait_until "${RUN}-stopped" "${SERVED_WITHIN}" "modules are being installed" installing "${RUN}-stopped"
+expect "databases while installing" "$(databases "${RUN}-stopped")" "woow_first_setup"
+"${ENGINE}" stop -t 120 "${RUN}-stopped" >/dev/null
+say "stopped while installing: only the unfinished database exists"
 
 # ---------- 2. Finished by the next start ----------
 began=${SECONDS}
