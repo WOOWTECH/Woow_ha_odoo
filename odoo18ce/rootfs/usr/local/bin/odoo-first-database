@@ -62,13 +62,15 @@ password_record() {
 
 # Never stops Odoo from starting: what fails here is tried again next time.
 follow_admin_password() {
-    local name=$1 state
+    local name=$1 state password
     state="$(password_record state "${name}" || true)"
     case "${state}" in
         same) return 0 ;;
         changed)
             bashio::log.info "The Admin Master Password was changed; updating the administrator's login password in '${name}'."
-            if ! WOOW_ADMIN_PASSWORD="$(bashio::config 'admin_passwd')" \
+            # Read before the redirection below: a command substitution would share it.
+            password="$(bashio::config 'admin_passwd')"
+            if ! WOOW_ADMIN_PASSWORD="${password}" \
                 timeout -k 30 "${PASSWORD_TIMEOUT}" s6-setuidgid odoo /usr/bin/odoo shell -c "${CONF}" \
                 -d "${name}" --no-http < "${LIB_DIR}/admin_password.py"; then
                 bashio::log.warning "The login password was not updated; the next start tries again. See /data/odoo/logs/odoo-server.log."
