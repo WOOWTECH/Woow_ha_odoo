@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Odoo nightly package 18.0.20260930 -> 18.0.20261227.
+
 ## 0.5.3 — 2026-12-25
 
 ### Changed
