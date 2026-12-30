@@ -454,14 +454,24 @@ Odoo can answer 500, the login page included, so do not wait to upgrade it in
 **Apps** afterwards. When the changelog says a module needs it, do this before
 the update: back up, set `default_db` to the exact name of the database, and put
 the module's technical name in `auto_update_module`. Then update the add-on.
-Empty `auto_update_module` after a successful start, because it runs on every
-start.
+Once the login page opens, empty `auto_update_module`, because it runs on
+every start.
 
-Get `default_db` right: a name that does not exist creates a new, empty
-database (correct the name and restart to return to yours). Leaving it unset
+A misspelt module name is not an error: the log says `invalid module names,
+ignored` and nothing is upgraded. If the update itself fails, the add-on does
+not start and tries again on every restart. Emptying `auto_update_module` lets
+it start, though pages may not work until the module is upgraded.
+
+Get `default_db` right, capitals included: a name that does not exist creates a
+new, empty database (correct the name and restart to return to yours), and a
+name with spaces or non-English characters stops the add-on from starting. Leaving it unset
 stops the add-on from starting when the installation began before 0.5.0 or
 `list_db` is on. While it is set, only that database is served; with several
 databases, restore your previous setting once `auto_update_module` is empty.
+
+After a wrong name has created an empty database, do not clear `default_db`: the
+add-on may then serve the empty one. Keep the correct name set, or turn on
+`list_db` before clearing it to use several databases.
 
 ## Updates and images
 
