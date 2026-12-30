@@ -464,8 +464,8 @@ it start, though pages may not work until the module is upgraded.
 
 Get `default_db` right, capitals included: a name that does not exist creates a
 new, empty database (correct the name and restart to return to yours), and a
-name with spaces or non-English characters stops the add-on from starting. Leaving it unset
-stops the add-on from starting when the installation began before 0.5.0 or
+name with spaces or non-English characters stops the add-on from starting. While `auto_update_module` is set, leaving
+`default_db` unset stops the add-on from starting when the installation began before 0.5.0 or
 `list_db` is on. While it is set, only that database is served; with several
 databases, restore your previous setting once `auto_update_module` is empty.
 
